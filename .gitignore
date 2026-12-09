@@ -3,5 +3,12 @@ dist/
 .DS_Store
 .env
 .env.*
+!.env.example
 *.local
 backend/auth-db.json
+# engine database (contains team data; never commit)
+backend/data/
+# build/analysis output
+*.tsbuildinfo
+__pycache__/
+out/

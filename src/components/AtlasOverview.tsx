@@ -144,7 +144,7 @@ export const AtlasOverview: React.FC<AtlasOverviewProps> = ({
               className={`btn ${autoRefreshEnabled ? 'dark' : ''}`}
               style={{ borderRadius: 999, padding: '6px 12px', fontSize: 11.5 }}
               onClick={onToggleAutoRefresh}
-              title="Automatically fetch new viral X posts every 45 seconds"
+              title="Automatically fetch new viral X posts every 5 minutes (each fetch uses X reads from the daily budget)"
             >
               <span
                 style={{
@@ -155,7 +155,7 @@ export const AtlasOverview: React.FC<AtlasOverviewProps> = ({
                   display: 'inline-block',
                 }}
               />
-              {autoRefreshEnabled ? 'Live 45s' : 'Auto Off'} · {lastSyncedLabel}
+              {autoRefreshEnabled ? 'Live 5m' : 'Auto Off'} · {lastSyncedLabel}
             </button>
             <button
               type="button"

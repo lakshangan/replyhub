@@ -1,0 +1,133 @@
+// Client for /api/engine/* — the shared team store on the server.
+// These calls never read from X, so they cost nothing.
+import {
+  AuditEvent,
+  EngineBudget,
+  EngineSettings,
+  EngineWorkerStatus,
+  TopicCategory,
+  TweetPost,
+  Watchlist,
+  WatchlistAccount,
+} from '../types';
+
+export class EngineError extends Error {
+  status: number;
+  code?: string;
+  intentUrl?: string;
+  post?: TweetPost;
+  constructor(message: string, status: number, data: Record<string, unknown> = {}) {
+    super(message);
+    this.status = status;
+    this.code = typeof data.code === 'string' ? data.code : undefined;
+    this.intentUrl = typeof data.intentUrl === 'string' ? data.intentUrl : undefined;
+    this.post = (data.post as TweetPost) || undefined;
+  }
+}
+
+async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const res = await fetch(`/api/engine${path}`, {
+    method,
+    credentials: 'include',
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new EngineError(data?.error || `Request failed (${res.status})`, res.status, data);
+  }
+  return data as T;
+}
+
+export interface EngineSync {
+  posts: TweetPost[];
+  audit: AuditEvent[];
+  budget: EngineBudget;
+  settings: EngineSettings;
+  worker: EngineWorkerStatus;
+  serverTime: number;
+}
+
+export interface WatchlistsResponse {
+  lists: Watchlist[];
+  accounts: WatchlistAccount[];
+}
+
+export const engine = {
+  sync: () => call<EngineSync>('/sync'),
+
+  // ---- posts & workflow ----
+  claim: (id: number) => call<{ post: TweetPost }>(`/posts/${id}/claim`, 'POST'),
+  release: (id: number) => call<{ post: TweetPost }>(`/posts/${id}/release`, 'POST'),
+  submit: (id: number, draftText: string, replyAccount: string) =>
+    call<{ post: TweetPost }>(`/posts/${id}/submit`, 'POST', { draftText, replyAccount }),
+  reject: (id: number, reason: string) => call<{ post: TweetPost }>(`/posts/${id}/reject`, 'POST', { reason }),
+  approve: (id: number, finalText: string) =>
+    call<{ post: TweetPost; posted: { tweetUrl: string; username: string } }>(`/posts/${id}/approve`, 'POST', {
+      finalText,
+    }),
+  addPost: (p: { authorName: string; handle: string; tweetUrl: string; text: string; topic: TopicCategory }) =>
+    call<{ post: TweetPost }>('/posts', 'POST', p),
+  importPosts: (posts: TweetPost[]) => call<{ imported: number; posts: TweetPost[] }>('/posts/import', 'POST', { posts }),
+
+  // ---- watchlists & stars ----
+  watchlists: () => call<WatchlistsResponse>('/watchlists'),
+  createList: (name: string, description = '') =>
+    call<WatchlistsResponse & { id: number }>('/watchlists', 'POST', { name, description }),
+  updateList: (id: number, patch: Partial<Pick<Watchlist, 'name' | 'description' | 'enabled'>>) =>
+    call<WatchlistsResponse>(`/watchlists/${id}`, 'PATCH', patch),
+  deleteList: (id: number) => call<WatchlistsResponse>(`/watchlists/${id}`, 'DELETE'),
+  addAccount: (a: { handle: string; name?: string; watchlistId: number | null; starred?: boolean }) =>
+    call<WatchlistsResponse & { account: WatchlistAccount }>('/accounts', 'POST', a),
+  updateAccount: (
+    id: number,
+    patch: Partial<Pick<WatchlistAccount, 'starred' | 'enabled' | 'watchlistId' | 'name' | 'notes'>>
+  ) => call<WatchlistsResponse & { account: WatchlistAccount }>(`/accounts/${id}`, 'PATCH', patch),
+  removeAccount: (id: number) => call<WatchlistsResponse>(`/accounts/${id}`, 'DELETE'),
+  importAccounts: (accounts: unknown[]) =>
+    call<WatchlistsResponse & { added: number }>('/accounts/import', 'POST', { accounts }),
+
+  // ---- settings ----
+  updateSettings: (patch: Partial<EngineSettings>) =>
+    call<{ settings: EngineSettings; budget: EngineBudget }>('/settings', 'PATCH', patch),
+};
+
+/**
+ * Before the engine, posts and the watchlist lived only in each browser.
+ * Push whatever this browser still has to the server once, then forget it.
+ */
+export async function migrateBrowserStorageOnce(): Promise<{ posts: number; accounts: number }> {
+  const out = { posts: 0, accounts: 0 };
+  try {
+    const rawPosts = localStorage.getItem('xreply-local-posts-v1');
+    if (rawPosts) {
+      const parsed = JSON.parse(rawPosts);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        out.posts = (await engine.importPosts(parsed)).imported;
+      }
+      localStorage.removeItem('xreply-local-posts-v1');
+    }
+  } catch {
+    // keep the key so we can retry next time
+  }
+  try {
+    const rawWl = localStorage.getItem('xreply-local-watchlist-v1');
+    if (rawWl) {
+      const parsed = JSON.parse(rawWl);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        out.accounts = (await engine.importAccounts(parsed)).added;
+      }
+      localStorage.removeItem('xreply-local-watchlist-v1');
+    }
+  } catch {
+    // keep the key so we can retry next time
+  }
+  try {
+    // Old per-browser read counters are replaced by the server's ledger.
+    localStorage.removeItem('xreply-api-reads');
+    localStorage.removeItem('xreply-api-spend');
+  } catch {
+    // ignore
+  }
+  return out;
+}

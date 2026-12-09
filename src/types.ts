@@ -64,15 +64,66 @@ export interface ConnectedAccount {
   repliesToday: number;
 }
 
-export interface WatchlistAccount {
-  id: string;
+/** A named group of watched accounts. Pausing a list stops polling its (unstarred) accounts. */
+export interface Watchlist {
+  id: number;
   name: string;
-  handle: string;
-  category: 'Big Tech & Founders' | 'Crypto Leaders' | 'AI Researchers';
-  followers: string;
-  lastChecked: string;
-  postsToday: number;
+  description: string;
   enabled: boolean;
+}
+
+/**
+ * An account the engine watches.
+ * Tier S = starred (checked fastest, never slowed down), A/B = watchlist, C = discovered.
+ */
+export interface WatchlistAccount {
+  id: number;
+  handle: string;
+  name: string;
+  watchlistId: number | null;
+  watchlistName: string | null;
+  source: 'manual' | 'seed' | 'discovered';
+  starred: boolean;
+  enabled: boolean;
+  listEnabled: boolean;
+  tier: 'S' | 'A' | 'B' | 'C';
+  followers: number | null;
+  lastCheckedAt: string | null;
+  lastPostAt: string | null;
+  postsSeen: number;
+  viralHits: number;
+  medianLikes: number | null;
+  medianViews: number | null;
+  readsSpent: number;
+  postsToday: number;
+  notes: string;
+}
+
+export type BudgetCategory = 'starred' | 'watchlist' | 'recheck' | 'discovery' | 'ops';
+
+export interface EngineBudget {
+  day: string;
+  cap: number;
+  used: number;
+  remaining: number;
+  costPerReadUsd: number;
+  spentUsd: number;
+  capUsd: number;
+  categories: Record<BudgetCategory, { share: number; cap: number; used: number; remaining: number }>;
+}
+
+export interface EngineWorkerStatus {
+  alive: boolean;
+  lastHeartbeat: string | null;
+  pid: number | null;
+  jobs: Array<{ name: string; everyMs: number; last: { ok: boolean; at: string; msg: string | null } | null }>;
+}
+
+/** Server-side settings: posting rules + X read budget. */
+export interface EngineSettings extends AdminSettings {
+  costPerReadUsd: number;
+  dailyReadCap: number;
+  budgetShares: Record<BudgetCategory, number>;
 }
 
 export interface TweetPost {
@@ -113,6 +164,11 @@ export interface TweetPost {
   lane?: 'API' | 'X hand-off' | 'Manual';
   checkin1h?: string;
   checkin24h?: string;
+  /** From the engine: post is by a starred account. */
+  starred?: boolean;
+  watchlistName?: string | null;
+  sourceDetail?: string;
+  postedAt?: string;
 }
 
 export interface AuditEvent {

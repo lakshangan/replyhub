@@ -1,4 +1,4 @@
-import { RegionCode, RegionalTrend, TopicCategory, TweetPost } from '../types';
+import { EngineBudget, RegionCode, RegionalTrend, TopicCategory, TweetPost } from '../types';
 
 export interface FetchViralResponse {
   posts: TweetPost[];
@@ -10,6 +10,9 @@ export interface FetchViralResponse {
     readCostUsd: number;
     queryUsed: string;
     fetchedAt: string;
+    skippedWatchlist?: boolean;
+    skippedKeyword?: boolean;
+    budget?: EngineBudget;
   };
 }
 
@@ -152,10 +155,12 @@ export interface BatchVerifyResponse {
     tweetUrl?: string;
     text?: string;
   }>;
+  /** Posts the server marked as Replied after finding them on X. */
+  posts?: TweetPost[];
 }
 
+/** The server checks every pending X hand-off in the shared store. */
 export async function verifyRepliesBatchOnX(params: {
-  items: Array<{ id: number; inReplyToTweetId?: string; expectedText?: string }>;
   username?: string;
 }): Promise<BatchVerifyResponse> {
   const res = await fetch('/api/x/verify-batch', {

@@ -53,7 +53,7 @@ export function loadEnvFile(rootDir = process.cwd()) {
   return vars;
 }
 
-function formatTimeAgo(ageMin) {
+export function formatTimeAgo(ageMin) {
   if (ageMin < 1) return 'Just now';
   if (ageMin < 60) return `${ageMin}m ago`;
   const hrs = Math.floor(ageMin / 60);
@@ -61,14 +61,14 @@ function formatTimeAgo(ageMin) {
   return `${Math.floor(hrs / 24)}d ago`;
 }
 
-function formatTimestampLabel(date) {
+export function formatTimestampLabel(date) {
   return date.toLocaleTimeString('en-US', {
     hour: 'numeric',
     minute: '2-digit',
   });
 }
 
-function classifyCategories(text, fallbackTopic) {
+export function classifyCategories(text, fallbackTopic) {
   const lower = text.toLowerCase();
   const matched = [];
   if (/(uncensored|open weight|local llm|ollama|llama|deepseek|qwen|venice)/.test(lower)) {
@@ -92,7 +92,7 @@ function classifyCategories(text, fallbackTopic) {
   return matched.slice(0, 2);
 }
 
-function buildSuggestions(categories, handle) {
+export function buildSuggestions(categories, handle) {
   const primary = categories[0] || 'Uncensored AI';
   if (primary === 'Uncensored AI') {
     return [
@@ -133,8 +133,9 @@ function engagementRank(p) {
   return (p.likes || 0) + (p.reposts || 0) * 2 + (p.replies || 0) * 1.5;
 }
 
-async function runXSearch({ bearerToken, searchQuery, maxResults, sortOrder = 'relevancy' }) {
-  const clampedMax = Math.max(10, Math.min(50, Number(maxResults) || 15));
+export async function runXSearch({ bearerToken, searchQuery, maxResults, sortOrder = 'relevancy', sinceId }) {
+  // X requires max_results between 10 and 100 for recent search.
+  const clampedMax = Math.max(10, Math.min(100, Number(maxResults) || 15));
   const params = new URLSearchParams({
     query: searchQuery,
     sort_order: sortOrder,
@@ -143,6 +144,9 @@ async function runXSearch({ bearerToken, searchQuery, maxResults, sortOrder = 'r
     expansions: 'author_id',
     'user.fields': 'name,username,public_metrics,verified',
   });
+  // since_id: only return posts newer than the last one we read, so a poll that
+  // finds nothing new costs nothing.
+  if (sinceId && /^\d+$/.test(String(sinceId))) params.set('since_id', String(sinceId));
 
   const apiUrl = `https://api.x.com/2/tweets/search/recent?${params.toString()}`;
   const response = await fetch(apiUrl, {
@@ -162,10 +166,11 @@ async function runXSearch({ bearerToken, searchQuery, maxResults, sortOrder = 'r
   return {
     tweets: Array.isArray(payload.data) ? payload.data : [],
     users: Array.isArray(payload.includes?.users) ? payload.includes.users : [],
+    newestId: payload.meta?.newest_id || null,
   };
 }
 
-function mapTweets({ tweets, users, source, priority, topic, existingSet, now }) {
+export function mapTweets({ tweets, users, source, priority, topic, existingSet, now }) {
   const usersById = new Map(users.map((u) => [u.id, u]));
 
   return tweets
@@ -225,6 +230,8 @@ function mapTweets({ tweets, users, source, priority, topic, existingSet, now })
             ? `High-Priority Watchlist (${handle}) · ${likes.toLocaleString()} likes, ${views.toLocaleString()} views (${momentum.toLocaleString()} views/min).`
             : `Live AI / Viral Search · ${likes.toLocaleString()} likes, ${views.toLocaleString()} views (${momentum.toLocaleString()} views/min).`,
         aiSuggestions: buildSuggestions(categories, handle),
+        authorFollowers: user.public_metrics?.followers_count ?? null,
+        postedAt: createdAt.toISOString(),
         status: 'New',
         ownerId: null,
         eligibleForApi: true,
@@ -691,6 +698,7 @@ export async function verifyReplyPosted({
     return {
       verified: false,
       username: handle,
+      readCount: tweets.length,
       reason: `No reply found on @${handle} for this post yet.`,
     };
   }
@@ -698,6 +706,7 @@ export async function verifyReplyPosted({
   return {
     verified: true,
     username: handle,
+    readCount: tweets.length,
     tweetId: match.id,
     tweetUrl: `https://x.com/${handle}/status/${match.id}`,
     text: match.text,
@@ -707,6 +716,10 @@ export async function verifyReplyPosted({
 export async function verifyRepliesBatch({
   items = [],
   username,
+  // Cost control: only read our replies newer than the last check (sinceId) or
+  // posted after the oldest pending hand-off (startTime).
+  sinceId,
+  startTime,
   rootDir = process.cwd(),
 }) {
   const env = loadEnvFile(rootDir);
@@ -722,6 +735,14 @@ export async function verifyRepliesBatch({
     max_results: '30',
     'tweet.fields': 'referenced_tweets,conversation_id,created_at,text',
   });
+  if (sinceId && /^\d+$/.test(String(sinceId))) {
+    params.set('since_id', String(sinceId));
+  } else if (startTime) {
+    const t = new Date(startTime);
+    // X rejects start_time older than 7 days or less than 10s ago.
+    const minT = Date.now() - 7 * 86_400_000 + 60_000;
+    if (!Number.isNaN(t.getTime())) params.set('start_time', new Date(Math.max(t.getTime(), minT)).toISOString());
+  }
 
   const res = await fetch(
     `https://api.x.com/2/tweets/search/recent?${params.toString()}`,
@@ -762,7 +783,12 @@ export async function verifyRepliesBatch({
     };
   });
 
-  return { username: handle, results };
+  return {
+    username: handle,
+    results,
+    readCount: tweets.length,
+    newestId: payload.meta?.newest_id || null,
+  };
 }
 
 export const REGION_WOEIDS = {
@@ -924,6 +950,10 @@ export async function fetchViralPosts({
   existingUrls = [],
   watchlistHandles = DEFAULT_WATCHLIST_HANDLES,
   includeWatchlist = true,
+  // Budget-aware limits: 0 skips that part of the fetch entirely.
+  watchlistMax,
+  keywordMax,
+  watchlistSinceId,
   rootDir = process.cwd(),
 } = {}) {
   const env = loadEnvFile(rootDir);
@@ -935,8 +965,13 @@ export async function fetchViralPosts({
   const now = Date.now();
   const existingSet = new Set(existingUrls.map((u) => u.toLowerCase()));
   let totalReadCount = 0;
+  let watchlistReadCount = 0;
+  let keywordReadCount = 0;
+  let watchlistNewestId = null;
   const allPosts = [];
   const queriesUsed = [];
+  const wlLimit = watchlistMax === undefined ? Math.min(20, Number(maxResults) || 15) : Number(watchlistMax) || 0;
+  const kwLimit = keywordMax === undefined ? Number(maxResults) || 15 : Number(keywordMax) || 0;
 
   // 1. High-Priority Watchlist Influencers (Elon, VeniceAI, cz_binance, genspark_ai, VitalikButerin, etc.)
   const cleanHandles = (watchlistHandles || [])
@@ -944,17 +979,30 @@ export async function fetchViralPosts({
     .filter(Boolean)
     .slice(0, 12);
 
-  if (includeWatchlist && cleanHandles.length > 0) {
+  if (includeWatchlist && cleanHandles.length > 0 && wlLimit >= 10) {
     const fromClauses = cleanHandles.map((h) => `from:${h}`).join(' OR ');
     const watchlistQuery = `(${fromClauses}) -is:retweet -is:reply`;
     queriesUsed.push(watchlistQuery);
 
-    const wlRes = await runXSearch({
-      bearerToken,
-      searchQuery: watchlistQuery,
-      maxResults: Math.min(20, Number(maxResults) || 15),
-      sortOrder: 'recency',
-    });
+    let wlRes;
+    try {
+      wlRes = await runXSearch({
+        bearerToken,
+        searchQuery: watchlistQuery,
+        maxResults: wlLimit,
+        sortOrder: 'recency',
+        sinceId: watchlistSinceId,
+      });
+    } catch (err) {
+      // An old since_id (beyond the 7-day search window) is rejected; retry without it.
+      if (watchlistSinceId && err?.status === 400) {
+        wlRes = await runXSearch({ bearerToken, searchQuery: watchlistQuery, maxResults: wlLimit, sortOrder: 'recency' });
+      } else {
+        throw err;
+      }
+    }
+    watchlistNewestId = wlRes.newestId;
+    watchlistReadCount = wlRes.tweets.length;
     totalReadCount += wlRes.tweets.length;
     const wlMapped = mapTweets({
       tweets: wlRes.tweets,
@@ -974,14 +1022,12 @@ export async function fetchViralPosts({
   const searchQuery = trimmedQ
     ? `${hasOperators ? trimmedQ : `("${trimmedQ}" OR (${trimmedQ}))`} -is:retweet -is:reply lang:en`
     : TOPIC_QUERIES[topic] || TOPIC_QUERIES.All;
-  queriesUsed.push(searchQuery);
-
-  const kwRes = await runXSearch({
-    bearerToken,
-    searchQuery,
-    maxResults: Number(maxResults) || 15,
-    sortOrder: 'relevancy',
-  });
+  const kwRes =
+    kwLimit >= 10
+      ? await runXSearch({ bearerToken, searchQuery, maxResults: kwLimit, sortOrder: 'relevancy' })
+      : { tweets: [], users: [] };
+  if (kwLimit >= 10) queriesUsed.push(searchQuery);
+  keywordReadCount = kwRes.tweets.length;
   totalReadCount += kwRes.tweets.length;
   const kwMapped = mapTweets({
     tweets: kwRes.tweets,
@@ -1006,6 +1052,11 @@ export async function fetchViralPosts({
     posts: allPosts,
     meta: {
       fetchedCount: totalReadCount,
+      watchlistReadCount,
+      keywordReadCount,
+      watchlistNewestId,
+      skippedWatchlist: includeWatchlist && cleanHandles.length > 0 && wlLimit < 10,
+      skippedKeyword: kwLimit < 10,
       addedCount: allPosts.length,
       watchlistCount: allPosts.filter((p) => p.source === 'Watchlist').length,
       keywordCount: allPosts.filter((p) => p.source === 'Keyword Search').length,

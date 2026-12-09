@@ -1,0 +1,276 @@
+// Engine database: one SQLite file shared by the web server and the worker.
+// Uses Node's built-in `node:sqlite` (Node 22.13+), so there is nothing to install.
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { loadEnvFile } from '../xApi.mjs';
+
+const handles = new Map();
+
+export function getDbPath(rootDir = process.cwd()) {
+  // Read .env too, so the web server and the worker always agree on the file.
+  const fromEnv = loadEnvFile(rootDir).ENGINE_DB_PATH;
+  if (fromEnv) return path.isAbsolute(fromEnv) ? fromEnv : path.join(rootDir, fromEnv);
+  return path.join(rootDir, 'backend', 'data', 'engine.db');
+}
+
+/**
+ * Migrations run in order, once each. Never edit a migration that has shipped;
+ * add a new one instead.
+ */
+const MIGRATIONS = [
+  {
+    version: 1,
+    name: 'engine foundations',
+    sql: `
+      CREATE TABLE watchlists (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        description TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_by INTEGER,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      );
+
+      -- Every account the engine knows about. watchlist_id NULL + source 'discovered'
+      -- means the engine found it on its own and it is only a suggestion.
+      CREATE TABLE watch_accounts (
+        id INTEGER PRIMARY KEY,
+        handle TEXT NOT NULL UNIQUE COLLATE NOCASE,      -- without the @
+        name TEXT NOT NULL DEFAULT '',
+        x_user_id TEXT,
+        watchlist_id INTEGER REFERENCES watchlists(id) ON DELETE SET NULL,
+        source TEXT NOT NULL DEFAULT 'manual',          -- manual | seed | discovered
+        starred INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        tier TEXT NOT NULL DEFAULT 'B',                 -- S (starred) | A | B | C
+        followers INTEGER,
+        -- polling state
+        since_id TEXT,                                  -- newest post id already read
+        last_checked_at TEXT,
+        last_post_at TEXT,
+        -- learned habits (filled by the nightly learning job)
+        posts_seen INTEGER NOT NULL DEFAULT 0,
+        viral_hits INTEGER NOT NULL DEFAULT 0,
+        median_likes REAL,
+        median_views REAL,
+        active_hours TEXT,                              -- JSON array[24] of post counts by UTC hour
+        reads_spent INTEGER NOT NULL DEFAULT 0,
+        notes TEXT NOT NULL DEFAULT '',
+        added_by INTEGER,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      );
+      CREATE INDEX idx_watch_accounts_list ON watch_accounts(watchlist_id);
+
+      -- Every post we have paid to read is stored once, keyed by its X id.
+      CREATE TABLE posts (
+        id INTEGER PRIMARY KEY,
+        x_post_id TEXT NOT NULL UNIQUE,
+        account_id INTEGER REFERENCES watch_accounts(id) ON DELETE SET NULL,
+        author_handle TEXT NOT NULL,
+        author_name TEXT NOT NULL,
+        author_followers INTEGER,
+        text TEXT NOT NULL,
+        tweet_url TEXT NOT NULL,
+        source TEXT NOT NULL,                           -- Starred | Watchlist | Keyword Search | Trend | Manual
+        priority TEXT NOT NULL DEFAULT 'Normal',
+        categories TEXT NOT NULL DEFAULT '[]',
+        posted_at TEXT NOT NULL,
+        first_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        likes INTEGER NOT NULL DEFAULT 0,
+        reposts INTEGER NOT NULL DEFAULT 0,
+        replies INTEGER NOT NULL DEFAULT 0,
+        quotes INTEGER NOT NULL DEFAULT 0,
+        views INTEGER NOT NULL DEFAULT 0,
+        metrics_at TEXT,
+        why TEXT NOT NULL DEFAULT '',
+        ai_suggestions TEXT NOT NULL DEFAULT '[]',
+        eligible_for_api INTEGER NOT NULL DEFAULT 1,
+        -- team workflow (shared by everyone, enforced on the server)
+        status TEXT NOT NULL DEFAULT 'New',
+        owner_id INTEGER,
+        lock_until INTEGER NOT NULL DEFAULT 0,          -- epoch ms
+        draft_text TEXT,
+        reply_account TEXT NOT NULL DEFAULT '@company_official',
+        approver_id INTEGER,
+        rejection_reason TEXT,
+        intent_url TEXT,
+        proof_url TEXT,
+        reply_x_post_id TEXT,
+        lane TEXT,
+        verified INTEGER NOT NULL DEFAULT 0,
+        submitted_at TEXT,
+        done_at TEXT,
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      );
+      CREATE INDEX idx_posts_posted_at ON posts(posted_at);
+      CREATE INDEX idx_posts_status ON posts(status);
+      CREATE INDEX idx_posts_account ON posts(account_id);
+
+      -- Engagement over time; the raw material for virality prediction.
+      CREATE TABLE post_snapshots (
+        id INTEGER PRIMARY KEY,
+        post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+        taken_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        age_min REAL NOT NULL,
+        likes INTEGER NOT NULL,
+        reposts INTEGER NOT NULL,
+        replies INTEGER NOT NULL,
+        quotes INTEGER NOT NULL DEFAULT 0,
+        views INTEGER NOT NULL
+      );
+      CREATE INDEX idx_snapshots_post ON post_snapshots(post_id, taken_at);
+
+      -- What the engine predicted and what actually happened (filled from step 2 on).
+      CREATE TABLE predictions (
+        id INTEGER PRIMARY KEY,
+        post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+        made_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        age_min REAL NOT NULL,
+        model TEXT NOT NULL,
+        score REAL NOT NULL,
+        features TEXT NOT NULL DEFAULT '{}',
+        outcome_at TEXT,
+        outcome_likes INTEGER,
+        outcome_views INTEGER,
+        outcome_label TEXT
+      );
+      CREATE INDEX idx_predictions_post ON predictions(post_id);
+
+      -- Every billed X read, by budget category. The daily cap is enforced from this.
+      CREATE TABLE read_ledger (
+        id INTEGER PRIMARY KEY,
+        at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        day TEXT NOT NULL,                              -- UTC YYYY-MM-DD
+        category TEXT NOT NULL,                         -- starred | watchlist | recheck | discovery | ops
+        endpoint TEXT NOT NULL,
+        reads INTEGER NOT NULL,
+        cost_usd REAL NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        user_id INTEGER
+      );
+      CREATE INDEX idx_ledger_day ON read_ledger(day, category);
+
+      CREATE TABLE audit_log (
+        id INTEGER PRIMARY KEY,
+        at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        user_id INTEGER,
+        actor_name TEXT NOT NULL,
+        actor_role TEXT NOT NULL,
+        action TEXT NOT NULL,
+        target TEXT NOT NULL DEFAULT '',
+        x_account TEXT NOT NULL DEFAULT '—',
+        ip TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX idx_audit_at ON audit_log(at);
+
+      CREATE TABLE engine_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      );
+
+      -- Small runtime values: worker heartbeat, since_ids, job last-run times.
+      CREATE TABLE engine_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      );
+    `,
+  },
+];
+
+function migrate(db) {
+  db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  )`);
+  const applied = new Set(
+    db.prepare('SELECT version FROM schema_migrations').all().map((r) => r.version)
+  );
+  for (const m of MIGRATIONS) {
+    if (applied.has(m.version)) continue;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(m.sql);
+      db.prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)').run(m.version, m.name);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw new Error(`Engine DB migration ${m.version} (${m.name}) failed: ${err.message}`);
+    }
+  }
+}
+
+export function getDb(rootDir = process.cwd()) {
+  const dbPath = getDbPath(rootDir);
+  const existing = handles.get(dbPath);
+  if (existing) return existing;
+
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  // WAL lets the web server and the worker read and write the same file safely.
+  db.exec('PRAGMA journal_mode = WAL');
+  db.exec('PRAGMA busy_timeout = 5000');
+  db.exec('PRAGMA foreign_keys = ON');
+  db.exec('PRAGMA synchronous = NORMAL');
+  migrate(db);
+  handles.set(dbPath, db);
+  return db;
+}
+
+/** Run fn inside a write transaction; rolls back if it throws. */
+export function tx(db, fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+export function nowIso() {
+  return new Date().toISOString();
+}
+
+export function utcDay(date = new Date()) {
+  return date.toISOString().slice(0, 10);
+}
+
+export function parseJson(value, fallback) {
+  if (value === null || value === undefined || value === '') return fallback;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return fallback;
+  }
+}
+
+export function getState(db, key, fallback = null) {
+  const row = db.prepare('SELECT value FROM engine_state WHERE key = ?').get(key);
+  return row ? parseJson(row.value, fallback) : fallback;
+}
+
+export function setState(db, key, value) {
+  db.prepare(
+    `INSERT INTO engine_state (key, value, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+  ).run(key, JSON.stringify(value), nowIso());
+}
+
+export function closeAll() {
+  for (const db of handles.values()) {
+    try {
+      db.close();
+    } catch {
+      // already closed
+    }
+  }
+  handles.clear();
+}

@@ -10,7 +10,8 @@ function xApiDevMiddleware(): Plugin {
         if (
           !req.url?.startsWith('/api/x/') &&
           !req.url?.startsWith('/api/auth/') &&
-          !req.url?.startsWith('/api/members')
+          !req.url?.startsWith('/api/members') &&
+          !req.url?.startsWith('/api/engine/')
         ) {
           return next();
         }
@@ -25,4 +26,8 @@ function xApiDevMiddleware(): Plugin {
 
 export default defineConfig({
   plugins: [react(), xApiDevMiddleware()],
+  server: {
+    // The engine database and auth file change constantly; never reload the app for them.
+    watch: { ignored: ['**/backend/data/**', '**/backend/auth-db.json'] },
+  },
 });

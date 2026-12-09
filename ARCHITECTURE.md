@@ -1,4 +1,48 @@
-# Signal — Backend Architecture & Office Setup Guide
+# Signal — Architecture
+
+## 0. What runs today (engine step 0)
+
+```
+Browser (React, src/)  ──/api/*──▶  Vite dev server + backend/server.mjs (one process: npm run dev)
+                                     ├─ backend/auth.mjs        users & sessions (backend/auth-db.json)
+                                     ├─ backend/xApi.mjs        all X API calls
+                                     └─ backend/engine/*        shared team data ─┐
+backend/worker.mjs (npm run worker) ── always-on jobs ────────────────────────────┤
+                                                                                  ▼
+                                                        backend/data/engine.db (SQLite, gitignored)
+```
+
+- **One shared database.** `backend/engine/db.mjs` opens `backend/data/engine.db` with Node's built-in
+  `node:sqlite` (Node 22.13+, no install). Web server and worker share it (WAL mode). Schema changes go in
+  `MIGRATIONS` as a new numbered entry; never edit one that has shipped.
+- **Everything the team works on is on the server:** posts (stored once per X id, with engagement
+  snapshots), claims/drafts/approvals, watchlists + stars, settings and the audit log. The browser polls
+  `GET /api/engine/sync` every 15 s; that call never reads from X.
+- **Read budget.** Every billed X read is written to `read_ledger` by category
+  (`starred`, `watchlist`, `recheck`, `discovery`, `ops`). `budget.allowance()` must be asked before any X
+  read; a category stops when its share of the daily cap is used, and the whole engine stops at the cap.
+  Starred may borrow capacity the others leave unused.
+- **Priority:** starred (tier S) > watchlist accounts (A/B) > discovered (C) > keyword search.
+- **Posting rules are enforced on the server** (`POST /api/engine/posts/:id/approve`): Admin only,
+  emergency pause, daily/hourly caps, minimum delay, no duplicate text within 7 days.
+- **Worker** (`backend/worker.mjs`): a job loop with a single-instance lease and a heartbeat (shown on the
+  API Cost page). Step 0 only expires claims and watches the budget; later steps add polling, scoring,
+  alerts and nightly learning as new jobs.
+
+### Engine API (all require sign-in)
+| Route | What |
+|---|---|
+| `GET /api/engine/sync` | posts, audit, budget, settings, worker status |
+| `GET/POST /api/engine/watchlists`, `PATCH/DELETE /api/engine/watchlists/:id` | lists (pause/resume, delete keeps accounts) |
+| `POST /api/engine/accounts`, `PATCH/DELETE /api/engine/accounts/:id` | add, star, move, enable, remove accounts |
+| `POST /api/engine/posts/:id/{claim,release,submit,reject,approve}` | team workflow |
+| `GET /api/engine/budget`, `GET/PATCH /api/engine/settings` | read budget and settings (PATCH: Admin) |
+
+---
+
+The sections below are the original plan for a production setup.
+
+# Original plan: Backend Architecture & Office Setup Guide
 
 ## 1. Recommended Stack
 - **Frontend**: React + TypeScript + Vite (already built in `src/`).

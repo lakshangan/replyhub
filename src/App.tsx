@@ -1,18 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, Check, LogOut, Moon, Search, Sparkles, Sun } from 'lucide-react';
 import {
   CONNECTED_ACCOUNTS,
   INITIAL_ADMIN_SETTINGS,
-  INITIAL_AUDIT,
-  INITIAL_POSTS,
   INITIAL_THRESHOLDS,
-  INITIAL_WATCHLIST,
   TEAM_MEMBERS,
 } from './data/mockData';
 import {
   AdminSettings,
   AuditEvent,
   CategoryThreshold,
+  EngineBudget,
+  EngineSettings,
+  EngineWorkerStatus,
   NavPage,
   RegionCode,
   RegionalTrend,
@@ -22,6 +22,7 @@ import {
   TopicCategory,
   TweetPost,
   ViewMode,
+  Watchlist,
   WatchlistAccount,
 } from './types';
 import { formatNowTime } from './utils/replyHelpers';
@@ -31,9 +32,7 @@ import {
   fetchRegionalTrendsFromX,
   getXAccountStatus,
   getXApiUsage,
-  postReplyToX,
   verifyRepliesBatchOnX,
-  XApiError,
   XApiUsageResponse,
   XAccountStatus,
 } from './utils/xApiClient';
@@ -48,6 +47,26 @@ import { WatchlistView } from './components/WatchlistView';
 import { AdminCostAuditView } from './components/AdminCostAuditView';
 import { ModalDialog } from './components/ModalDialog';
 import { AuthScreen } from './components/AuthScreen';
+import { EngineBudgetCard } from './components/EngineBudgetCard';
+import { engine, EngineError, EngineSync, migrateBrowserStorageOnce, WatchlistsResponse } from './utils/engineClient';
+
+// The browser no longer polls X every 45s; the engine worker takes over polling in step 1.
+const AUTO_REFRESH_MS = 5 * 60_000;
+const SYNC_MS = 15_000;
+const VERIFY_MS = 60_000;
+
+function pickAdminSettings(s: EngineSettings): AdminSettings {
+  return {
+    brandVoice: s.brandVoice,
+    llmProvider: s.llmProvider,
+    dailyPostLimit: s.dailyPostLimit,
+    hourlyPostLimit: s.hourlyPostLimit,
+    minDelayMinutes: s.minDelayMinutes,
+    monthlyBudgetUsd: s.monthlyBudgetUsd,
+    pauseAllPosting: s.pauseAllPosting,
+    requireApproval: s.requireApproval,
+  };
+}
 
 const SECTION_HEADERS: Record<NavPage, { title: string; subtitle: string }> = {
   Overview: {
@@ -93,44 +112,14 @@ const SECTION_HEADERS: Record<NavPage, { title: string; subtitle: string }> = {
 };
 
 export function App() {
-  const [posts, setPosts] = useState<TweetPost[]>(() => {
-    try {
-      const saved = localStorage.getItem('xreply-local-posts-v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map((p: TweetPost) => {
-            if (p.status === 'Verifying' || (p.proofUrl && p.proofUrl.includes('/intent/tweet'))) {
-              return {
-                ...p,
-                status: 'Claimed' as const,
-                verified: false,
-                intentUrl: p.intentUrl || (p.proofUrl?.includes('/intent/tweet') ? p.proofUrl : undefined),
-                proofUrl: undefined,
-              };
-            }
-            return p;
-          });
-        }
-      }
-    } catch {
-      // ignore localStorage parse errors
-    }
-    return INITIAL_POSTS;
-  });
-  const [watchlist, setWatchlist] = useState<WatchlistAccount[]>(() => {
-    try {
-      const saved = localStorage.getItem('xreply-local-watchlist-v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {
-      // ignore localStorage parse errors
-    }
-    return INITIAL_WATCHLIST;
-  });
-  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>(INITIAL_AUDIT);
+  // Posts, workflow, watchlists and audit live on the server (shared by the team).
+  const [posts, setPosts] = useState<TweetPost[]>([]);
+  const [watchlists, setWatchlists] = useState<Watchlist[]>([]);
+  const [watchAccounts, setWatchAccounts] = useState<WatchlistAccount[]>([]);
+  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
+  const [budget, setBudget] = useState<EngineBudget | null>(null);
+  const [engineSettings, setEngineSettings] = useState<EngineSettings | null>(null);
+  const [workerStatus, setWorkerStatus] = useState<EngineWorkerStatus | null>(null);
   const [thresholds, setThresholds] = useState<CategoryThreshold[]>(INITIAL_THRESHOLDS);
   const [adminSettings, setAdminSettings] = useState<AdminSettings>(INITIAL_ADMIN_SETTINGS);
 
@@ -170,14 +159,6 @@ export function App() {
   const [hasAutoFetched, setHasAutoFetched] = useState(false);
   const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
   const [lastSyncedLabel, setLastSyncedLabel] = useState<string>(() => formatNowTime());
-  const [apiReadsCount, setApiReadsCount] = useState<number>(() => {
-    const val = Number(localStorage.getItem('xreply-api-reads') || 0);
-    return Number.isFinite(val) ? val : 0;
-  });
-  const [apiSpendUsd, setApiSpendUsd] = useState<number>(() => {
-    const val = Number(localStorage.getItem('xreply-api-spend') || 0);
-    return Number.isFinite(val) ? val : 0;
-  });
   const [searchTagQuery, setSearchTagQuery] = useState('uncensored ai');
   const [regionalRegion, setRegionalRegion] = useState<RegionCode>('US');
   const [regionalTrends, setRegionalTrends] = useState<RegionalTrend[]>([]);
@@ -192,21 +173,63 @@ export function App() {
   const actor = teamMembers.find((m) => m.id === actorId) || teamMembers[0];
   const notify = (msg: string) => setToast(msg);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem('xreply-local-posts-v1', JSON.stringify(posts.slice(0, 120)));
-    } catch {
-      // ignore quota errors
-    }
-  }, [posts]);
+  const settingsDirty = useRef(false);
+  const settingsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
+  /** Replace (or add) posts by id with the server's copy. */
+  const mergePosts = useCallback((incoming: TweetPost[]) => {
+    if (incoming.length === 0) return;
+    setPosts((prev) => {
+      const byId = new Map(prev.map((p) => [p.id, p]));
+      for (const p of incoming) byId.set(p.id, p);
+      return [...byId.values()].sort(
+        (a, b) => new Date(b.postedAt || 0).getTime() - new Date(a.postedAt || 0).getTime()
+      );
+    });
+  }, []);
+
+  const applySync = useCallback((data: EngineSync) => {
+    setPosts(data.posts);
+    setAuditEvents(data.audit);
+    setBudget(data.budget);
+    setEngineSettings(data.settings);
+    setAdminSettings((prev) => (settingsDirty.current ? prev : pickAdminSettings(data.settings)));
+    setWorkerStatus(data.worker);
+  }, []);
+
+  const applyWatchlists = useCallback((data: WatchlistsResponse) => {
+    setWatchlists(data.lists);
+    setWatchAccounts(data.accounts);
+  }, []);
+
+  const refreshFromServer = useCallback(async () => {
     try {
-      localStorage.setItem('xreply-local-watchlist-v1', JSON.stringify(watchlist));
+      applySync(await engine.sync());
     } catch {
-      // ignore quota errors
+      // backend not reachable; keep current state
     }
-  }, [watchlist]);
+  }, [applySync]);
+
+  // Load shared state after sign-in (moving any old browser-only data to the server first),
+  // then keep it fresh. These calls are local and never read from X.
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let cancelled = false;
+    (async () => {
+      const moved = await migrateBrowserStorageOnce();
+      if (moved.posts + moved.accounts > 0) {
+        notify(`Moved ${moved.posts} post(s) and ${moved.accounts} watchlist account(s) from this browser to the shared server.`);
+      }
+      if (cancelled) return;
+      await refreshFromServer();
+      engine.watchlists().then(applyWatchlists).catch(() => {});
+    })();
+    const interval = setInterval(() => void refreshFromServer(), SYNC_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [isAuthenticated, refreshFromServer, applyWatchlists]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -277,86 +300,37 @@ export function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Automatic background verification for any drafted X hand-offs (on tab focus + every 15s)
+  // Background verification for X hand-offs. The server checks every pending
+  // hand-off in one cheap read (only replies newer than the last check).
+  const hasPendingHandoff = posts.some((p) => Boolean(p.intentUrl) && p.status !== 'Replied');
   useEffect(() => {
-    const pendingVerify = posts.filter((p) => Boolean(p.intentUrl) && p.status !== 'Replied');
-    if (pendingVerify.length === 0) return;
-
+    if (!isAuthenticated || !hasPendingHandoff) return;
     let cancelled = false;
     const runAutoVerify = async () => {
       if (cancelled) return;
       try {
-        const items = pendingVerify.map((p) => {
-          const m = p.tweetUrl.match(/\/status\/(\d+)/);
-          return {
-            id: p.id,
-            inReplyToTweetId: p.xPostId || (m ? m[1] : undefined),
-            expectedText: p.draftText || '',
-          };
-        });
         const res = await verifyRepliesBatchOnX({
-          items,
           username: xAccountStatus?.connectedUsername || undefined,
         });
-        if (cancelled || !res.results?.length) return;
-
-        const verifiedMap = new Map(
-          res.results.filter((r) => r.verified && r.tweetUrl).map((r) => [r.id, r])
-        );
-        if (verifiedMap.size === 0) return;
-
-        const doneTime = formatNowTime();
-        const handleLabel = res.username ? `@${res.username}` : '@your_account';
-
-        setPosts((prev) =>
-          prev.map((p) => {
-            const match = verifiedMap.get(p.id);
-            if (!match) return p;
-            return {
-              ...p,
-              status: 'Replied',
-              verified: true,
-              proofUrl: match.tweetUrl,
-              replyAccount: handleLabel,
-              doneTime,
-              checkin1h: 'Scheduled in 1h',
-              checkin24h: 'Scheduled in 24h',
-            };
-          })
-        );
-        pushAudit(
-          'Auto-verified live replies on X',
-          `${verifiedMap.size} post(s) verified`,
-          handleLabel
-        );
-        notify(`Auto-verified ${verifiedMap.size} live ${verifiedMap.size === 1 ? 'reply' : 'replies'} on X!`);
+        if (cancelled || !res.posts?.length) return;
+        mergePosts(res.posts);
+        notify(`Auto-verified ${res.posts.length} live ${res.posts.length === 1 ? 'reply' : 'replies'} on X!`);
       } catch {
         // silent background retry
       }
     };
 
-    const onFocus = () => {
-      void runAutoVerify();
-    };
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        void runAutoVerify();
-      }
+      if (document.visibilityState === 'visible') void runAutoVerify();
     };
-
-    window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
-    const interval = setInterval(() => {
-      void runAutoVerify();
-    }, 15000);
-
+    const interval = setInterval(() => void runAutoVerify(), VERIFY_MS);
     return () => {
       cancelled = true;
-      window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(interval);
     };
-  }, [posts, xAccountStatus?.connectedUsername]);
+  }, [isAuthenticated, hasPendingHandoff, xAccountStatus?.connectedUsername, mergePosts]);
 
   // ⌘K shortcut
   useEffect(() => {
@@ -370,58 +344,11 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // 15-minute claim lock countdown & auto-release
+  // Clock for the 15-minute claim countdown. The server releases expired claims.
   useEffect(() => {
-    const interval = setInterval(() => {
-      const now = Date.now();
-      setNowMs(now);
-      setPosts((prev) => {
-        let changed = false;
-        const expired: TweetPost[] = [];
-        const next = prev.map((p) => {
-          if (p.status === 'Claimed' && p.lockUntil > 0 && p.lockUntil < now) {
-            changed = true;
-            expired.push(p);
-            return { ...p, ownerId: null, status: 'New' as const, lockUntil: 0 };
-          }
-          return p;
-        });
-        if (expired.length > 0) {
-          setAuditEvents((ev) => [
-            ...expired.map((ep) => ({
-              id: `aud-${Date.now()}-${ep.id}`,
-              who: 'System',
-              role: 'System' as const,
-              action: '15m lock expired · returned to New',
-              target: `${ep.authorName} (#${ep.id})`,
-              account: '—',
-              ip: '127.0.0.1',
-              time: formatNowTime(),
-            })),
-            ...ev,
-          ]);
-        }
-        return changed ? next : prev;
-      });
-    }, 1000);
+    const interval = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(interval);
   }, []);
-
-  const pushAudit = (action: string, target: string, account = '@company_official') => {
-    setAuditEvents((prev) => [
-      {
-        id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        who: actor.name,
-        role: actor.role,
-        action,
-        target,
-        account,
-        ip: '10.24.8.42',
-        time: formatNowTime(),
-      },
-      ...prev,
-    ]);
-  };
 
   const filteredPosts = useMemo(() => {
     return posts
@@ -471,35 +398,28 @@ export function App() {
     );
   };
 
+  /** Run a workflow action on the server and show its result. */
+  const runAction = async (fn: () => Promise<{ post: TweetPost }>, okMsg: string) => {
+    try {
+      const { post } = await fn();
+      mergePosts([post]);
+      notify(okMsg);
+      void refreshFromServer();
+      return post;
+    } catch (err) {
+      if (err instanceof EngineError && err.post) mergePosts([err.post]);
+      notify(err instanceof Error ? err.message : 'Action failed');
+      void refreshFromServer();
+      return null;
+    }
+  };
+
   const handleClaim = (postId: number) => {
-    const post = posts.find((p) => p.id === postId);
-    if (!post || post.status !== 'New') return;
-    setPosts((prev) =>
-      prev.map((p) =>
-        p.id === postId
-          ? {
-            ...p,
-            ownerId: actorId,
-            status: 'Claimed',
-            lockUntil: Date.now() + 15 * 60 * 1000,
-          }
-          : p
-      )
-    );
-    pushAudit('Claimed post (15m lock)', `${post.authorName} (#${post.id})`);
-    notify(`Claimed by ${actor.name} for 15 minutes`);
+    void runAction(() => engine.claim(postId), `Claimed by ${actor.name} for 15 minutes`);
   };
 
   const handleRelease = (postId: number) => {
-    const post = posts.find((p) => p.id === postId);
-    if (!post || post.ownerId !== actorId) return;
-    setPosts((prev) =>
-      prev.map((p) =>
-        p.id === postId ? { ...p, ownerId: null, status: 'New', lockUntil: 0 } : p
-      )
-    );
-    pushAudit('Released lock', `${post.authorName} (#${post.id})`);
-    notify('Lock released back to New');
+    void runAction(() => engine.release(postId), 'Lock released back to New');
   };
 
   const handleSubmitForApproval = (postId: number) => {
@@ -507,102 +427,41 @@ export function App() {
     if (!post) return;
     const d = getDraft(post);
     if (!d.text.trim()) return;
-    setPosts((prev) =>
-      prev.map((p) =>
-        p.id === postId
-          ? {
-            ...p,
-            ownerId: actorId,
-            status: 'Pending approval',
-            draftText: d.text.trim(),
-            replyAccount: d.account,
-            lockUntil: 0,
-            rejectionReason: undefined,
-          }
-          : p
-      )
+    void runAction(() => engine.submit(postId, d.text.trim(), d.account), 'Draft submitted to Approval Queue').then(
+      (saved) => {
+        if (saved) {
+          setDrafts((prev) => {
+            const next = { ...prev };
+            delete next[postId];
+            return next;
+          });
+        }
+      }
     );
-    pushAudit('Submitted draft for approval', `${post.authorName} (#${post.id})`, d.account);
-    notify('Draft submitted to Approval Queue');
   };
 
   const handleApproveAndPost = async (postId: number, finalText: string) => {
-    const post = posts.find((p) => p.id === postId);
-    if (!post) return;
     if (actor.role !== 'Admin') {
       notify('Security rule: Only Admin (Lakshan) can approve and post to the company X account.');
       return;
     }
-    if (adminSettings.pauseAllPosting) {
-      notify('Emergency pause is active — posting is disabled.');
-      return;
-    }
-
-    const match = post.tweetUrl.match(/\/status\/(\d+)/);
-    const inReplyToTweetId = post.xPostId || (match ? match[1] : undefined);
-
     try {
       notify('Posting reply to X...');
-      const posted = await postReplyToX({
-        text: finalText,
-        inReplyToTweetId,
-      });
-
-      const doneTime = formatNowTime();
-      const handleLabel = `@${posted.username}`;
-      setPosts((prev) =>
-        prev.map((p) =>
-          p.id === postId
-            ? {
-                ...p,
-                status: 'Replied',
-                approverId: actorId,
-                draftText: finalText,
-                replyAccount: handleLabel,
-                verified: true,
-                lane: 'API',
-                doneTime,
-                proofUrl: posted.tweetUrl,
-                checkin1h: 'Scheduled in 1h',
-                checkin24h: 'Scheduled in 24h',
-              }
-            : p
-        )
-      );
-      pushAudit(`Approved & posted live to X`, `${post.authorName} (#${post.id})`, handleLabel);
-      notify(`Posted live to X via ${handleLabel}!`);
+      const { post, posted } = await engine.approve(postId, finalText);
+      mergePosts([post]);
+      notify(`Posted live to X via @${posted.username}!`);
+      void refreshFromServer();
     } catch (err) {
-      if (err instanceof XApiError && err.code === 'X_MENTION_REQUIRED' && err.intentUrl) {
+      if (err instanceof EngineError && err.code === 'X_MENTION_REQUIRED' && err.intentUrl) {
+        if (err.post) mergePosts([err.post]);
         if (navigator.clipboard?.writeText) {
           navigator.clipboard.writeText(finalText).catch(() => {});
         }
         window.open(err.intentUrl, '_blank', 'noopener,noreferrer');
-        setPosts((prev) =>
-          prev.map((p) =>
-            p.id === postId
-              ? {
-                  ...p,
-                  status: 'Claimed',
-                  approverId: actorId,
-                  draftText: finalText,
-                  verified: false,
-                  lane: 'X hand-off',
-                  intentUrl: err.intentUrl,
-                  proofUrl: undefined,
-                  lockUntil: 0,
-                }
-              : p
-          )
-        );
-        pushAudit(
-          'Opened X hand-off (kept in Drafts until posted)',
-          `${post.authorName} (#${post.id})`,
-          xAccountStatus?.connectedUsername ? `@${xAccountStatus.connectedUsername}` : post.replyAccount
-        );
         notify('Opened X reply composer — kept in Drafts until posted on X.');
+        void refreshFromServer();
         return;
       }
-
       const msg = err instanceof Error ? err.message : 'Failed to post to X';
       notify(msg);
       if (/access token|not connected/i.test(msg)) {
@@ -612,81 +471,54 @@ export function App() {
   };
 
   const handleRejectDraft = (postId: number, reason: string) => {
-    const post = posts.find((p) => p.id === postId);
-    if (!post) return;
-    setPosts((prev) =>
-      prev.map((p) =>
-        p.id === postId
-          ? {
-            ...p,
-            status: 'Claimed',
-            rejectionReason: reason,
-            lockUntil: Date.now() + 15 * 60 * 1000,
-          }
-          : p
-      )
-    );
-    pushAudit(`Rejected draft: ${reason}`, `${post.authorName} (#${post.id})`);
-    notify('Draft returned to author with feedback');
+    void runAction(() => engine.reject(postId, reason), 'Draft returned to author with feedback');
   };
 
-  const handleAddPost = (e: React.FormEvent) => {
+  const handleAddPost = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newAuthor.trim() || !newText.trim()) return;
-    const cleanHandle = newHandle.trim().startsWith('@')
-      ? newHandle.trim()
-      : `@${newHandle.trim() || 'founder'}`;
-    const nextId = Math.max(0, ...posts.map((p) => p.id)) + 1;
-    const initials = newAuthor
-      .trim()
-      .split(/\s+/)
-      .map((w) => w[0])
-      .join('')
-      .slice(0, 2)
-      .toUpperCase();
-
-    const created: TweetPost = {
-      id: nextId,
-      authorName: newAuthor.trim(),
-      handle: cleanHandle,
-      initials: initials || 'TW',
-      avatarTone: 'coral',
-      categories: [newTopic],
-      source: 'Keyword Search',
-      text: newText.trim(),
-      tweetUrl:
-        newUrl.trim() || `https://x.com/${cleanHandle.slice(1)}/status/${Date.now()}`,
-      timeAgo: 'Just now',
-      timestampLabel: formatNowTime(),
-      likes: 410,
-      reposts: 58,
-      replies: 32,
-      views: 19400,
-      score: 91,
-      momentum: 310,
-      ageMin: 1,
-      why: `Manually added by ${actor.name} for team evaluation.`,
-      aiSuggestions: [
-        'Great point—shipping fast with strict automated checks is the sweet spot.',
-        'We saw the same pattern in production: deterministic guardrails beat prompt-only fixes.',
-        'Curious how your team is measuring latency across those workflows.',
-      ],
-      status: 'New',
-      ownerId: null,
-      eligibleForApi: false,
-      replyAccount: '@company_official',
-      lockUntil: 0,
-    };
-
-    setPosts((prev) => [created, ...prev]);
-    pushAudit('Added viral post link', `${created.authorName} (#${created.id})`);
+    const created = await runAction(
+      () =>
+        engine.addPost({
+          authorName: newAuthor.trim(),
+          handle: newHandle.trim(),
+          tweetUrl: newUrl.trim(),
+          text: newText.trim(),
+          topic: newTopic,
+        }),
+      'Post added to Ranked Feed'
+    );
+    if (!created) return;
     setNewAuthor('');
     setNewHandle('');
     setNewUrl('');
     setNewText('');
     setAddModalOpen(false);
-    setDrawerPostId(nextId);
-    notify('Post added to Ranked Feed');
+    setDrawerPostId(created.id);
+  };
+
+  /** Admin settings are saved on the server (debounced, so typing the brand voice is smooth). */
+  const handleUpdateAdminSettings = (patch: Partial<AdminSettings>) => {
+    setAdminSettings((prev) => ({ ...prev, ...patch }));
+    settingsDirty.current = true;
+    if (settingsTimer.current) clearTimeout(settingsTimer.current);
+    const save = async () => {
+      try {
+        const res = await engine.updateSettings(patch);
+        setEngineSettings(res.settings);
+        setBudget(res.budget);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Failed to save settings');
+      } finally {
+        settingsDirty.current = false;
+        void refreshFromServer();
+      }
+    };
+    if ('brandVoice' in patch) {
+      settingsTimer.current = setTimeout(() => void save(), 700);
+    } else {
+      void save();
+    }
   };
 
   const handleFetchLivePosts = async (
@@ -698,46 +530,29 @@ export function App() {
     setIsFetchingLive(true);
     try {
       const targetTopic = topicOverride ?? selectedTopic;
-      const enabledHandles = watchlist.filter((w) => w.enabled).map((w) => w.handle);
+      // The server picks the watchlist (starred first), checks the read budget,
+      // and only asks X for posts newer than the last fetch.
       const { posts: livePosts, meta } = await fetchLiveViralPosts({
         topic: targetTopic,
         query: customQuery ?? (searchTagQuery.trim() || 'uncensored ai'),
         maxResults: 15,
-        existingUrls: posts.map((p) => p.tweetUrl),
-        watchlistHandles: enabledHandles,
         includeWatchlist: true,
       });
 
       setLastSyncedLabel(formatNowTime());
-      if (meta.fetchedCount > 0) {
-        setApiReadsCount((prev) => {
-          const next = prev + meta.fetchedCount;
-          localStorage.setItem('xreply-api-reads', String(next));
-          return next;
-        });
-        setApiSpendUsd((prev) => {
-          const next = Number((prev + meta.readCostUsd).toFixed(3));
-          localStorage.setItem('xreply-api-spend', String(next));
-          return next;
-        });
-      }
+      if (meta.budget) setBudget(meta.budget);
+      mergePosts(livePosts);
 
-      if (livePosts.length > 0) {
-        setPosts((prev) => {
-          const existing = new Set(prev.map((p) => p.tweetUrl.toLowerCase()));
-          const uniqueNew = livePosts.filter((p) => !existing.has(p.tweetUrl.toLowerCase()));
-          return [...uniqueNew, ...prev];
-        });
-        pushAudit(
-          'Fetched live X viral posts',
-          `${livePosts.length} new posts (${meta.watchlistCount || 0} watchlist, ${meta.keywordCount || 0} keyword) · $${meta.readCostUsd.toFixed(3)}`
-        );
+      if (meta.addedCount > 0) {
         notify(
-          `+${livePosts.length} live posts (${meta.watchlistCount || 0} Watchlist, ${meta.keywordCount || 0} "${searchTagQuery || 'uncensored ai'}")`
+          `+${meta.addedCount} new posts · ${meta.fetchedCount} reads ($${meta.readCostUsd.toFixed(3)})` +
+            (meta.skippedKeyword ? ' · keyword search skipped (budget)' : '') +
+            (meta.skippedWatchlist ? ' · watchlist skipped (budget)' : '')
         );
       } else if (!silent) {
-        notify('X feed synced — you have the latest viral posts');
+        notify(`X feed synced — nothing new (${meta.fetchedCount} reads)`);
       }
+      void refreshFromServer();
     } catch (err) {
       if (!silent) {
         const message = err instanceof Error ? err.message : 'Failed to fetch live X posts';
@@ -755,12 +570,12 @@ export function App() {
     }
   }, [isAuthenticated, hasAutoFetched]);
 
-  // Automatic short-interval (45s) live tweet refresh when enabled
+  // Automatic live refresh when enabled (every 5 min; each one costs X reads).
   useEffect(() => {
     if (!isAuthenticated || !autoRefreshEnabled) return;
     const interval = setInterval(() => {
       void handleFetchLivePosts(selectedTopic, undefined, true);
-    }, 45000);
+    }, AUTO_REFRESH_MS);
     return () => clearInterval(interval);
   }, [isAuthenticated, autoRefreshEnabled, selectedTopic, searchTagQuery]);
 
@@ -778,18 +593,7 @@ export function App() {
       });
       setRegionalTrends(res.trends);
       setRegionalPosts(res.posts);
-      if (res.meta.fetchedCount > 0) {
-        setApiReadsCount((prev) => {
-          const next = prev + res.meta.fetchedCount;
-          localStorage.setItem('xreply-api-reads', String(next));
-          return next;
-        });
-        setApiSpendUsd((prev) => {
-          const next = Number((prev + res.meta.readCostUsd).toFixed(3));
-          localStorage.setItem('xreply-api-spend', String(next));
-          return next;
-        });
-      }
+      void refreshFromServer();
       notify(`Fetched ${res.trends.length} ${res.regionLabel} trends & ${res.posts.length} posts ($${res.meta.readCostUsd.toFixed(3)})`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to load regional trends');
@@ -1013,10 +817,21 @@ export function App() {
             loading={isFetchingRegional}
             onOpenPost={(id) => {
               const found = regionalPosts.find((p) => p.id === id);
-              if (found && !posts.some((p) => p.id === id || p.tweetUrl === found.tweetUrl)) {
-                setPosts((prev) => [found, ...prev]);
+              if (!found) return;
+              const known = posts.find((p) => p.xPostId === found.xPostId || p.tweetUrl === found.tweetUrl);
+              if (known) {
+                setDrawerPostId(known.id);
+                return;
               }
-              setDrawerPostId(id);
+              // Store the trend post on the server so the team can claim and reply to it.
+              engine
+                .importPosts([found])
+                .then((res) => {
+                  setPosts(res.posts);
+                  const stored = res.posts.find((p) => p.xPostId === found.xPostId);
+                  if (stored) setDrawerPostId(stored.id);
+                })
+                .catch((err) => notify(err instanceof Error ? err.message : 'Could not open post'));
             }}
           />
         )}
@@ -1042,28 +857,29 @@ export function App() {
 
         {activePage === 'Watchlist' && (
           <WatchlistView
-            watchlist={watchlist}
-            onAddAccount={(acc) => {
-              setWatchlist((prev) => [
-                {
-                  ...acc,
-                  id: `w-${Date.now()}`,
-                  lastChecked: 'Just now',
-                  postsToday: 0,
-                  enabled: true,
-                },
-                ...prev,
-              ]);
-              notify(`Added ${acc.handle} to watchlist`);
+            lists={watchlists}
+            accounts={watchAccounts}
+            onChanged={applyWatchlists}
+            onNotify={notify}
+          />
+        )}
+
+        {activePage === 'API Cost' && (
+          <EngineBudgetCard
+            budget={budget}
+            settings={engineSettings}
+            worker={workerStatus}
+            isAdmin={actor.role === 'Admin'}
+            onSaveCap={(dailyReadCap) => {
+              engine
+                .updateSettings({ dailyReadCap })
+                .then((res) => {
+                  setEngineSettings(res.settings);
+                  setBudget(res.budget);
+                  notify(`Daily read cap set to ${dailyReadCap.toLocaleString()} reads`);
+                })
+                .catch((err) => notify(err instanceof Error ? err.message : 'Failed to save cap'));
             }}
-            onToggleAccount={(id) =>
-              setWatchlist((prev) =>
-                prev.map((w) => (w.id === id ? { ...w, enabled: !w.enabled } : w))
-              )
-            }
-            onRemoveAccount={(id) =>
-              setWatchlist((prev) => prev.filter((w) => w.id !== id))
-            }
           />
         )}
 
@@ -1080,9 +896,7 @@ export function App() {
               auditEvents={auditEvents}
               thresholds={thresholds}
               adminSettings={adminSettings}
-              onUpdateAdminSettings={(patch) =>
-                setAdminSettings((prev) => ({ ...prev, ...patch }))
-              }
+              onUpdateAdminSettings={handleUpdateAdminSettings}
               onUpdateThreshold={(cat, minLikes) =>
                 setThresholds((prev) =>
                   prev.map((t) => (t.category === cat ? { ...t, minLikes } : t))
@@ -1092,8 +906,8 @@ export function App() {
               xApiUsage={xApiUsage}
               loadingUsage={loadingUsage}
               onRefreshUsage={() => void handleRefreshUsage()}
-              apiReadsCount={apiReadsCount}
-              apiSpendUsd={apiSpendUsd}
+              apiReadsCount={budget?.used ?? 0}
+              apiSpendUsd={budget?.spentUsd ?? 0}
               onXAccountConnected={(username) =>
                 setXAccountStatus((prev) => ({
                   configured: prev?.configured ?? true,
@@ -1195,7 +1009,7 @@ export function App() {
         <h1 id="add-post-title" style={{ margin: '0 0 12px', fontSize: 17 }}>
           Add Viral Post Link
         </h1>
-        <form onSubmit={handleAddPost} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <form onSubmit={(e) => void handleAddPost(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <input
             className="reply-textarea"
             style={{ minHeight: 38 }}
