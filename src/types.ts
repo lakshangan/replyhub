@@ -23,6 +23,7 @@ export type NavPage =
   | 'Posted Links'
   | 'My Drafts'
   | 'Watchlist'
+  | 'Engine Insights'
   | 'Accounts & Team'
   | 'API Cost'
   | 'Admin & Audit';
@@ -35,8 +36,8 @@ export interface RegionalTrend {
   tweetCount: number | null;
 }
 
-export type StatusFilter = 'All' | 'Unclaimed' | 'In progress' | 'Pending approval' | 'Replied';
-export type SortOption = 'Relevance' | 'Fastest growing' | 'Latest';
+export type StatusFilter = 'All' | 'Likely viral' | 'Unclaimed' | 'In progress' | 'Pending approval' | 'Replied';
+export type SortOption = 'Viral chance' | 'Relevance' | 'Fastest growing' | 'Latest';
 export type ViewMode = 'table' | 'cards';
 
 export interface TeamMember {
@@ -121,6 +122,7 @@ export interface EngineWorkerStatus {
 
 /** Server-side settings: posting rules + X read budget. */
 export interface EngineSettings extends AdminSettings {
+  viralThreshold: number;
   costPerReadUsd: number;
   dailyReadCap: number;
   budgetShares: Record<BudgetCategory, number>;
@@ -169,6 +171,16 @@ export interface TweetPost {
   watchlistName?: string | null;
   sourceDetail?: string;
   postedAt?: string;
+  /** Learning engine: predicted chance (0..1) this post goes viral, and why. */
+  viralChance?: number | null;
+  scoreReasons?: Array<{ label: string; impact: number }>;
+  scoredAt?: string | null;
+  firstAlertAt?: string | null;
+  /** Known ~24h after posting: did it really go viral? */
+  isViral?: boolean | null;
+  viralReason?: string | null;
+  hook?: string | null;
+  format?: string | null;
 }
 
 export interface AuditEvent {

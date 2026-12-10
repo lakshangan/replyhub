@@ -29,6 +29,17 @@ backend/worker.mjs (npm run worker) ── always-on jobs ───────�
   API Cost page). Step 0 only expires claims and watches the budget; later steps add polling, scoring,
   alerts and nightly learning as new jobs.
 
+### Learning engine (`backend/engine/learning/`)
+| File | Job |
+|---|---|
+| `features.mjs` | Turns a post + its snapshots into numbers: speed, pace vs the account's usual, acceleration, conversation, follower size, hour, topic heat, hook, format… Same code for training and live scoring. |
+| `model.mjs` | Logistic regression trained from scratch (no deps), a hand-tuned starting model, and accuracy metrics (AUC, precision, recall, early catch). |
+| `scoring.mjs` | Scores every post whenever it gets a new snapshot; plans re-checks at 5/15/30/60/120 min (starred always, others while promising). |
+| `collect.mjs` | The only parts that spend X reads: early re-checks and final ~24h numbers, batched 100 per call, budget-checked. |
+| `daily.mjs` | Once per UTC day: label outcomes (viral = 3x the account's usual, top 10% of its follower tier, breakout, or 1M+ views), grade yesterday's predictions, update account baselines, learn the growth curve, compare the latest day with the 7 before (topics, hooks, formats, hours, tiers), retrain and keep the new model only if it beats the current one, write the daily report. |
+
+Worker jobs: `recheck-early` (1 min), `rescore-recent` (10 min), `collect-outcomes` (30 min), `daily-learning` (once a day after 01:00 UTC). Admins can also run learning from the Engine Insights page.
+
 ### Engine API (all require sign-in)
 | Route | What |
 |---|---|
@@ -37,6 +48,7 @@ backend/worker.mjs (npm run worker) ── always-on jobs ───────�
 | `POST /api/engine/accounts`, `PATCH/DELETE /api/engine/accounts/:id` | add, star, move, enable, remove accounts |
 | `POST /api/engine/posts/:id/{claim,release,submit,reject,approve}` | team workflow |
 | `GET /api/engine/budget`, `GET/PATCH /api/engine/settings` | read budget and settings (PATCH: Admin) |
+| `GET /api/engine/insights`, `POST /api/engine/learning/run` | learning curve, patterns, model; run learning now (Admin) |
 
 ---
 

@@ -13,6 +13,10 @@ export const DEFAULT_SETTINGS = {
   // borrow any capacity left over by the others; it is never slowed down first.
   budgetShares: { starred: 40, watchlist: 30, recheck: 15, discovery: 10, ops: 5 },
 
+  // ---- Learning engine ----
+  // A post is flagged "likely viral" when its predicted chance reaches this (0..1).
+  viralThreshold: 0.5,
+
   // ---- Posting rules (enforced on the server) ----
   pauseAllPosting: false,
   requireApproval: true,
@@ -73,6 +77,11 @@ export function updateSettings(patch, rootDir = process.cwd()) {
       case 'minDelayMinutes': {
         const v = clampInt(raw, 0, 10_000);
         if (v !== null) clean[key] = v;
+        break;
+      }
+      case 'viralThreshold': {
+        const v = Number(raw);
+        if (Number.isFinite(v) && v >= 0.05 && v <= 0.95) clean[key] = Number(v.toFixed(2));
         break;
       }
       case 'monthlyBudgetUsd':

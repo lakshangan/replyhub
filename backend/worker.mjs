@@ -12,6 +12,9 @@ import { getDb, getState, nowIso, setState, closeAll } from './engine/db.mjs';
 import { expireClaims } from './engine/posts.mjs';
 import { ensureSeedData } from './engine/watchlists.mjs';
 import { getBudgetStatus } from './engine/budget.mjs';
+import { collectOutcomes, recheckDue } from './engine/learning/collect.mjs';
+import { rescoreRecent } from './engine/learning/scoring.mjs';
+import { runDailyLearning } from './engine/learning/daily.mjs';
 
 const TICK_MS = 5_000;
 const LEASE_MS = 60_000;
@@ -37,9 +40,39 @@ const JOBS = [
       return undefined;
     },
   },
-  // Step 1 adds: poll-starred, poll-watchlist, poll-discovered, recheck-promising
-  // Step 2 adds: score-posts, send-alerts, draft-replies
-  // Step 3 adds: nightly-outcomes, update-baselines, retier-accounts, daily-report
+  // ---- learning engine ----
+  {
+    // Fresh numbers at 5/15/30/60/120 min for starred and promising posts (X reads).
+    name: 'recheck-early',
+    everyMs: 60_000,
+    run: () => recheckDue(),
+  },
+  {
+    // Re-score recent posts with the latest model and topic heat (no X reads).
+    name: 'rescore-recent',
+    everyMs: 10 * 60_000,
+    run: () => {
+      const n = rescoreRecent(6).length;
+      return n > 0 ? `re-scored ${n} recent post(s)` : undefined;
+    },
+  },
+  {
+    // Final numbers ~24h after posting, so the engine knows what really went viral (X reads).
+    name: 'collect-outcomes',
+    everyMs: 30 * 60_000,
+    run: () => collectOutcomes(),
+  },
+  {
+    // Once per UTC day (after 01:00): label, grade, compare, retrain, report.
+    name: 'daily-learning',
+    everyMs: 10 * 60_000,
+    run: () => {
+      if (new Date().getUTCHours() < 1) return undefined;
+      const r = runDailyLearning();
+      return r.skipped ? undefined : `daily learning done: ${r.summary}`;
+    },
+  },
+  // Still to come: tiered watchlist polling (step 1), alerts and drafted replies (step 2).
 ];
 
 function log(...args) {

@@ -131,3 +131,53 @@ export async function migrateBrowserStorageOnce(): Promise<{ posts: number; acco
   }
   return out;
 }
+
+// ---- learning engine ----
+
+export interface LearningDay {
+  day: string;
+  postsCollected: number;
+  postsLabeled: number;
+  viralCount: number;
+  modelId: number | null;
+  accuracy: {
+    n?: number;
+    auc?: number | null;
+    precisionAtThreshold?: number | null;
+    recallAtThreshold?: number | null;
+    precisionTop10?: number | null;
+    earlyCatchRate?: number | null;
+    medianMinutesToAlert?: number | null;
+    viralTotal?: number;
+  };
+  summary: string;
+}
+
+export interface PatternRow {
+  value: string;
+  latest: { n: number; viral: number; rate: number; medianEngagement: number | null };
+  previous: { n: number; viral: number; rate: number; medianEngagement: number | null };
+  lift: number | null;
+  change: number;
+}
+
+export interface EngineInsights {
+  learningCurve: LearningDay[];
+  latest: {
+    day: string;
+    summary: string;
+    patterns: { overallRate?: number; latestCount?: number; previousCount?: number; dimensions?: Record<string, PatternRow[]> };
+    accounts: Array<{ handle: string; name: string; starred: boolean; labeledPosts: number; viralHits: number; hitRate: number; medianEngagement: number | null }>;
+  } | null;
+  model: { id: number | null; kind: string; trainedAt: string | null; samples: number; positives: number; metrics: Record<string, unknown> };
+  totals: { posts: number; labelled: number; viral: number; snapshots: number };
+  growthCurve: Array<[number, number]>;
+  lastRun: { day: string; at: string; ms: number } | null;
+  minSamples: number;
+  minPositives: number;
+}
+
+export const learning = {
+  insights: () => call<EngineInsights>('/insights'),
+  runNow: () => call<{ summary: string; insights: EngineInsights }>('/learning/run', 'POST'),
+};

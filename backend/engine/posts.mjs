@@ -9,6 +9,8 @@ import { writeAudit, SYSTEM_ACTOR } from './audit.mjs';
 import { getSettings } from './settings.mjs';
 import { accountsByHandle } from './watchlists.mjs';
 import { buildSuggestions, classifyCategories, formatTimeAgo, formatTimestampLabel, postTweetReply } from '../xApi.mjs';
+import { contentFeatures } from './learning/features.mjs';
+import { scorePosts } from './learning/scoring.mjs';
 
 const CLAIM_LOCK_MS = 15 * 60 * 1000;
 const AVATAR_TONES = ['coral', 'slate', 'emerald', 'indigo'];
@@ -83,6 +85,16 @@ export function toTweetPost(r) {
     lane: r.lane || undefined,
     checkin1h: r.done_at ? 'Scheduled in 1h' : undefined,
     checkin24h: r.done_at ? 'Scheduled in 24h' : undefined,
+    // Learning engine
+    score: r.viral_score === null || r.viral_score === undefined ? undefined : Math.round(r.viral_score * 100),
+    viralChance: r.viral_score ?? null,
+    scoreReasons: parseJson(r.score_reasons, []),
+    scoredAt: r.score_at || null,
+    firstAlertAt: r.first_alert_at || null,
+    isViral: r.is_viral === null || r.is_viral === undefined ? null : Boolean(r.is_viral),
+    viralReason: r.viral_reason || null,
+    hook: r.hook || null,
+    format: r.format || null,
   };
 }
 
@@ -142,19 +154,21 @@ export function upsertFetchedPosts(mapped, rootDir = process.cwd()) {
       if (existing) {
         postId = existing.id;
         db.prepare(
-          `UPDATE posts SET likes = ?, reposts = ?, replies = ?, views = ?, metrics_at = ?,
+          `UPDATE posts SET likes = ?, reposts = ?, replies = ?, views = ?, quotes = ?, bookmarks = ?, metrics_at = ?,
              account_id = COALESCE(account_id, ?), author_followers = COALESCE(?, author_followers),
              updated_at = ? WHERE id = ?`
-        ).run(m.likes || 0, m.reposts || 0, m.replies || 0, m.views || 0, now, account?.id ?? null, m.authorFollowers ?? null, now, postId);
+        ).run(m.likes || 0, m.reposts || 0, m.replies || 0, m.views || 0, m.quotes || 0, m.bookmarks || 0, now, account?.id ?? null, m.authorFollowers ?? null, now, postId);
       } else {
         const source = account && account.source !== 'discovered' ? 'Watchlist' : m.source || 'Keyword Search';
         const priority = account?.starred || source === 'Watchlist' ? 'High' : m.priority || 'Normal';
+        const cf = contentFeatures(m);
         const res = db
           .prepare(
             `INSERT INTO posts (x_post_id, account_id, author_handle, author_name, author_followers, text,
                tweet_url, source, priority, categories, posted_at, likes, reposts, replies, views,
-               metrics_at, why, ai_suggestions, eligible_for_api)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+               metrics_at, why, ai_suggestions, eligible_for_api,
+               quotes, bookmarks, format, hook, text_len, has_link, hashtags, cashtags)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             String(m.xPostId),
@@ -175,7 +189,15 @@ export function upsertFetchedPosts(mapped, rootDir = process.cwd()) {
             now,
             m.why || '',
             JSON.stringify(m.aiSuggestions || []),
-            m.eligibleForApi === false ? 0 : 1
+            m.eligibleForApi === false ? 0 : 1,
+            m.quotes || 0,
+            m.bookmarks || 0,
+            cf.format,
+            cf.hook,
+            cf.textLen,
+            cf.hasLink,
+            cf.hashtags,
+            cf.cashtags
           );
         postId = Number(res.lastInsertRowid);
         inserted += 1;
@@ -188,15 +210,18 @@ export function upsertFetchedPosts(mapped, rootDir = process.cwd()) {
       }
 
       db.prepare(
-        `INSERT INTO post_snapshots (post_id, age_min, likes, reposts, replies, views)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      ).run(postId, Number(ageMin.toFixed(2)), m.likes || 0, m.reposts || 0, m.replies || 0, m.views || 0);
+        `INSERT INTO post_snapshots (post_id, age_min, likes, reposts, replies, quotes, bookmarks, views)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(postId, Number(ageMin.toFixed(2)), m.likes || 0, m.reposts || 0, m.replies || 0, m.quotes || 0, m.bookmarks || 0, m.views || 0);
       ids.push(postId);
     }
   });
 
+  // Every new look at a post updates its viral chance.
+  const scored = scorePosts(ids, rootDir);
+
   const posts = ids.map((id) => getPost(id, rootDir)).filter(Boolean);
-  return { posts, inserted };
+  return { posts, inserted, scored };
 }
 
 /** Return expired 15-minute claims to New. Safe to call often. */

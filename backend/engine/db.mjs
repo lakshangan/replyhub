@@ -180,6 +180,64 @@ const MIGRATIONS = [
       );
     `,
   },
+  {
+    version: 2,
+    name: 'learning engine',
+    sql: `
+      -- Content features (computed once when a post is first stored)
+      ALTER TABLE posts ADD COLUMN format TEXT;
+      ALTER TABLE posts ADD COLUMN hook TEXT;
+      ALTER TABLE posts ADD COLUMN text_len INTEGER;
+      ALTER TABLE posts ADD COLUMN has_link INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE posts ADD COLUMN hashtags INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE posts ADD COLUMN cashtags INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE posts ADD COLUMN bookmarks INTEGER NOT NULL DEFAULT 0;
+      -- Live prediction (refreshed every time we learn something new about the post)
+      ALTER TABLE posts ADD COLUMN viral_score REAL;          -- 0..1 chance of going viral
+      ALTER TABLE posts ADD COLUMN score_at TEXT;
+      ALTER TABLE posts ADD COLUMN score_reasons TEXT;         -- JSON [{label, impact}]
+      ALTER TABLE posts ADD COLUMN first_alert_at TEXT;        -- first time the score crossed the threshold
+      ALTER TABLE posts ADD COLUMN next_check_at INTEGER;      -- epoch ms of the next planned re-check
+      ALTER TABLE posts ADD COLUMN checks_done INTEGER NOT NULL DEFAULT 0;
+      -- Outcome (filled ~24h after posting)
+      ALTER TABLE posts ADD COLUMN outcome_engagement REAL;
+      ALTER TABLE posts ADD COLUMN outcome_at TEXT;
+      ALTER TABLE posts ADD COLUMN is_viral INTEGER;           -- NULL = not known yet
+      ALTER TABLE posts ADD COLUMN viral_reason TEXT;
+      CREATE INDEX idx_posts_outcome ON posts(is_viral, outcome_at);
+
+      ALTER TABLE post_snapshots ADD COLUMN bookmarks INTEGER NOT NULL DEFAULT 0;
+
+      ALTER TABLE watch_accounts ADD COLUMN median_engagement REAL;
+      ALTER TABLE watch_accounts ADD COLUMN labeled_posts INTEGER NOT NULL DEFAULT 0;
+
+      -- Every trained model, so we can see the learning curve and roll back.
+      CREATE TABLE model_versions (
+        id INTEGER PRIMARY KEY,
+        trained_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        kind TEXT NOT NULL,                 -- heuristic | logistic
+        n_samples INTEGER NOT NULL,
+        n_positive INTEGER NOT NULL,
+        params TEXT NOT NULL,               -- JSON weights, feature means/stds
+        metrics TEXT NOT NULL DEFAULT '{}', -- JSON training-time validation metrics
+        active INTEGER NOT NULL DEFAULT 0
+      );
+
+      -- One row per UTC day: what the engine learned and how well it predicted.
+      CREATE TABLE daily_reports (
+        day TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        posts_collected INTEGER NOT NULL DEFAULT 0,
+        posts_labeled INTEGER NOT NULL DEFAULT 0,
+        viral_count INTEGER NOT NULL DEFAULT 0,
+        model_id INTEGER,
+        accuracy TEXT NOT NULL DEFAULT '{}',   -- JSON: how yesterday's predictions did
+        patterns TEXT NOT NULL DEFAULT '{}',   -- JSON: today vs last 7 days, by dimension
+        accounts TEXT NOT NULL DEFAULT '[]',   -- JSON: accounts over/under performing
+        summary TEXT NOT NULL DEFAULT ''
+      );
+    `,
+  },
 ];
 
 function migrate(db) {

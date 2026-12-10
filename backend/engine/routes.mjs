@@ -16,6 +16,8 @@ import {
   submitDraft,
 } from './posts.mjs';
 import { getSettings, updateSettings } from './settings.mjs';
+import { getInsights, runDailyLearning } from './learning/daily.mjs';
+import { rescoreRecent } from './learning/scoring.mjs';
 import {
   addAccount,
   createWatchlist,
@@ -31,7 +33,7 @@ import {
 
 function adminOnly(user) {
   if (user.role !== 'Admin') {
-    const err = new Error('Only Admins can change engine settings.');
+    const err = new Error('Only Admins can do this.');
     err.status = 403;
     throw err;
   }
@@ -79,11 +81,22 @@ export async function handleEngineRequest(req, res, { user, url, readJsonBody, s
       adminOnly(user);
       const body = await readJsonBody(req);
       const { settings, changed } = updateSettings(body, rootDir);
+      if (changed.includes('viralThreshold')) rescoreRecent(6, rootDir);
       if (changed.length > 0) {
         const quiet = changed.every((k) => k === 'brandVoice');
         if (!quiet) writeAudit({ actor: user, action: `Updated settings: ${changed.join(', ')}`, ip }, rootDir);
       }
       return sendJson(res, 200, { settings, budget: getBudgetStatus(rootDir) });
+    }
+
+    // ---- learning engine ----
+    if (p === '/api/engine/insights' && m === 'GET') {
+      return sendJson(res, 200, getInsights(rootDir));
+    }
+    if (p === '/api/engine/learning/run' && m === 'POST') {
+      adminOnly(user);
+      const result = runDailyLearning({ force: true, actor: user }, rootDir);
+      return sendJson(res, 200, { summary: result.summary, insights: getInsights(rootDir) });
     }
 
     // ---- audit ----

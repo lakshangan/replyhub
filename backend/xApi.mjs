@@ -140,9 +140,11 @@ export async function runXSearch({ bearerToken, searchQuery, maxResults, sortOrd
     query: searchQuery,
     sort_order: sortOrder,
     max_results: String(clampedMax),
-    'tweet.fields': 'public_metrics,created_at,author_id',
-    expansions: 'author_id',
+    // Extra fields cost nothing (X bills per post returned) and feed the learning engine.
+    'tweet.fields': TWEET_FIELDS,
+    expansions: TWEET_EXPANSIONS,
     'user.fields': 'name,username,public_metrics,verified',
+    'media.fields': 'type',
   });
   // since_id: only return posts newer than the last one we read, so a poll that
   // finds nothing new costs nothing.
@@ -164,9 +166,58 @@ export async function runXSearch({ bearerToken, searchQuery, maxResults, sortOrd
   }
 
   return {
-    tweets: Array.isArray(payload.data) ? payload.data : [],
+    tweets: attachMediaTypes(payload),
     users: Array.isArray(payload.includes?.users) ? payload.includes.users : [],
     newestId: payload.meta?.newest_id || null,
+  };
+}
+
+const TWEET_FIELDS = 'public_metrics,created_at,author_id,entities,attachments,note_tweet';
+const TWEET_EXPANSIONS = 'author_id,attachments.media_keys';
+
+/** Put each post's media types (photo/video/animated_gif) on the post itself. */
+function attachMediaTypes(payload) {
+  const tweets = Array.isArray(payload?.data) ? payload.data : [];
+  const media = new Map((payload?.includes?.media || []).map((m) => [m.media_key, m.type]));
+  for (const t of tweets) {
+    t._mediaTypes = (t.attachments?.media_keys || []).map((k) => media.get(k)).filter(Boolean);
+  }
+  return tweets;
+}
+
+/**
+ * Fresh numbers for posts we already know (up to 100 ids per call).
+ * Billed per post returned, so callers must check the read budget first.
+ */
+export async function lookupTweets({ ids, rootDir = process.cwd() }) {
+  const env = loadEnvFile(rootDir);
+  const bearerToken = env.X_API_BEARER_TOKEN;
+  if (!bearerToken) {
+    const err = new Error('X_API_BEARER_TOKEN is not configured in .env');
+    err.status = 401;
+    throw err;
+  }
+  const clean = [...new Set((ids || []).map(String).filter((id) => /^\d+$/.test(id)))].slice(0, 100);
+  if (clean.length === 0) return { tweets: [], users: [] };
+  const params = new URLSearchParams({
+    ids: clean.join(','),
+    'tweet.fields': TWEET_FIELDS,
+    expansions: TWEET_EXPANSIONS,
+    'user.fields': 'name,username,public_metrics,verified',
+    'media.fields': 'type',
+  });
+  const response = await fetch(`https://api.x.com/2/tweets?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${bearerToken}` },
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const err = new Error(payload?.detail || payload?.title || `X API error (${response.status})`);
+    err.status = response.status;
+    throw err;
+  }
+  return {
+    tweets: attachMediaTypes(payload),
+    users: Array.isArray(payload.includes?.users) ? payload.includes.users : [],
   };
 }
 
@@ -191,6 +242,9 @@ export function mapTweets({ tweets, users, source, priority, topic, existingSet,
       const reposts = metrics.retweet_count ?? 0;
       const replies = metrics.reply_count ?? 0;
       const views = metrics.impression_count ?? 0;
+      const quotes = metrics.quote_count ?? 0;
+      const bookmarks = metrics.bookmark_count ?? 0;
+      const fullText = tweet.note_tweet?.text || tweet.text || '';
 
       const createdAt = tweet.created_at ? new Date(tweet.created_at) : new Date(now);
       const ageMin = Math.max(1, Math.round((now - createdAt.getTime()) / 60000));
@@ -232,6 +286,15 @@ export function mapTweets({ tweets, users, source, priority, topic, existingSet,
         aiSuggestions: buildSuggestions(categories, handle),
         authorFollowers: user.public_metrics?.followers_count ?? null,
         postedAt: createdAt.toISOString(),
+        quotes,
+        bookmarks,
+        // Raw content signals for the learning engine
+        fullText,
+        mediaTypes: tweet._mediaTypes || [],
+        isLongPost: Boolean(tweet.note_tweet),
+        urls: (tweet.entities?.urls || []).map((u) => u.expanded_url || u.url || '').filter(Boolean),
+        hashtagCount: (tweet.entities?.hashtags || []).length,
+        cashtagCount: (tweet.entities?.cashtags || []).length,
         status: 'New',
         ownerId: null,
         eligibleForApi: true,

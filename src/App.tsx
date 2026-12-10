@@ -48,6 +48,7 @@ import { AdminCostAuditView } from './components/AdminCostAuditView';
 import { ModalDialog } from './components/ModalDialog';
 import { AuthScreen } from './components/AuthScreen';
 import { EngineBudgetCard } from './components/EngineBudgetCard';
+import { EngineInsightsView } from './components/EngineInsightsView';
 import { engine, EngineError, EngineSync, migrateBrowserStorageOnce, WatchlistsResponse } from './utils/engineClient';
 
 // The browser no longer polls X every 45s; the engine worker takes over polling in step 1.
@@ -92,6 +93,10 @@ const SECTION_HEADERS: Record<NavPage, { title: string; subtitle: string }> = {
   'My Drafts': {
     title: 'My Drafts & Claims',
     subtitle: 'Posts you have claimed, drafted, or submitted for approval.',
+  },
+  'Engine Insights': {
+    title: 'Engine Insights',
+    subtitle: 'What the engine learned, how accurate it is getting, and what is rising today.',
   },
   Watchlist: {
     title: 'Watchlist Manager',
@@ -138,7 +143,7 @@ export function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('table');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('All');
   const [selectedTopic, setSelectedTopic] = useState<TopicCategory | 'All'>('All');
-  const [sortBy, setSortBy] = useState<SortOption>('Relevance');
+  const [sortBy, setSortBy] = useState<SortOption>('Viral chance');
 
   const [selectedRowIds, setSelectedRowIds] = useState<Set<number>>(new Set());
   const [savedIds, setSavedIds] = useState<Set<number>>(new Set([1]));
@@ -171,6 +176,7 @@ export function App() {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const actor = teamMembers.find((m) => m.id === actorId) || teamMembers[0];
+  const viralThreshold = engineSettings?.viralThreshold ?? 0.5;
   const notify = (msg: string) => setToast(msg);
 
   const settingsDirty = useRef(false);
@@ -354,6 +360,11 @@ export function App() {
     return posts
       .filter((p) => {
         if (activePage === 'My Drafts' && p.ownerId !== actorId) return false;
+        if (
+          statusFilter === 'Likely viral' &&
+          ((p.viralChance ?? 0) < viralThreshold || p.status === 'Replied')
+        )
+          return false;
         if (statusFilter === 'Unclaimed' && p.status !== 'New') return false;
         if (
           statusFilter === 'In progress' &&
@@ -370,6 +381,10 @@ export function App() {
         return true;
       })
       .sort((a, b) => {
+        if (sortBy === 'Viral chance') {
+          const d = (b.viralChance ?? -1) - (a.viralChance ?? -1);
+          return d !== 0 ? d : a.ageMin - b.ageMin;
+        }
         if (sortBy === 'Relevance') {
           const aPri = a.priority === 'High' || a.source === 'Watchlist' ? 1 : 0;
           const bPri = b.priority === 'High' || b.source === 'Watchlist' ? 1 : 0;
@@ -381,7 +396,7 @@ export function App() {
         if (sortBy === 'Fastest growing') return b.momentum - a.momentum;
         return a.ageMin - b.ageMin;
       });
-  }, [posts, activePage, actorId, statusFilter, selectedTopic, sortBy]);
+  }, [posts, activePage, actorId, statusFilter, selectedTopic, sortBy, viralThreshold]);
 
   const drawerPost = useMemo(
     () => posts.find((p) => p.id === drawerPostId) || null,
@@ -769,6 +784,7 @@ export function App() {
             onChangeTopic={setSelectedTopic}
             sortBy={sortBy}
             onChangeSort={setSortBy}
+            viralThreshold={viralThreshold}
             selectedRowIds={selectedRowIds}
             onToggleRowCheck={(id) =>
               setSelectedRowIds((prev) => {
@@ -861,6 +877,27 @@ export function App() {
             accounts={watchAccounts}
             onChanged={applyWatchlists}
             onNotify={notify}
+          />
+        )}
+
+        {activePage === 'Engine Insights' && (
+          <EngineInsightsView
+            posts={posts}
+            isAdmin={actor.role === 'Admin'}
+            viralThreshold={viralThreshold}
+            onOpenPost={(id) => setDrawerPostId(id)}
+            onSaveThreshold={(viralThreshold) => {
+              engine
+                .updateSettings({ viralThreshold })
+                .then((res) => {
+                  setEngineSettings(res.settings);
+                  notify(`Posts at ${Math.round(viralThreshold * 100)}%+ are now flagged as likely viral`);
+                  void refreshFromServer();
+                })
+                .catch((err) => notify(err instanceof Error ? err.message : 'Failed to save threshold'));
+            }}
+            onNotify={notify}
+            onLearned={() => void refreshFromServer()}
           />
         )}
 
