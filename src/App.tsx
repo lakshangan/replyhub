@@ -50,7 +50,7 @@ import { AuthScreen } from './components/AuthScreen';
 import { EngineBudgetCard } from './components/EngineBudgetCard';
 import { EngineInsightsView } from './components/EngineInsightsView';
 import { NewsSignalsView } from './components/NewsSignalsView';
-import { engine, EngineError, EngineSync, migrateBrowserStorageOnce, WatchlistsResponse } from './utils/engineClient';
+import { AiStatus, engine, EngineError, EngineSync, migrateBrowserStorageOnce, WatchlistsResponse } from './utils/engineClient';
 
 // The browser no longer polls X every 45s; the engine worker takes over polling in step 1.
 const AUTO_REFRESH_MS = 5 * 60_000;
@@ -130,6 +130,8 @@ export function App() {
   const [budget, setBudget] = useState<EngineBudget | null>(null);
   const [engineSettings, setEngineSettings] = useState<EngineSettings | null>(null);
   const [workerStatus, setWorkerStatus] = useState<EngineWorkerStatus | null>(null);
+  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
+  const [generatingIds, setGeneratingIds] = useState<Set<number>>(new Set());
   const [thresholds, setThresholds] = useState<CategoryThreshold[]>(INITIAL_THRESHOLDS);
   const [adminSettings, setAdminSettings] = useState<AdminSettings>(INITIAL_ADMIN_SETTINGS);
 
@@ -206,6 +208,7 @@ export function App() {
     setEngineSettings(data.settings);
     setAdminSettings((prev) => (settingsDirty.current ? prev : pickAdminSettings(data.settings)));
     setWorkerStatus(data.worker);
+    setAiStatus(data.ai);
   }, []);
 
   const applyWatchlists = useCallback((data: WatchlistsResponse) => {
@@ -516,6 +519,39 @@ export function App() {
     setAddModalOpen(false);
     setDrawerPostId(created.id);
   };
+
+  /** Ask Claude for reply suggestions for one post (drawer button, or automatically on first open). */
+  const handleGenerateSuggestions = useCallback(
+    async (postId: number, silent = false) => {
+      setGeneratingIds((prev) => new Set(prev).add(postId));
+      try {
+        const res = await engine.suggest(postId);
+        mergePosts([res.post]);
+        setAiStatus((prev) => (prev ? { ...prev, usage: res.ai.usage } : prev));
+        if (!silent) notify('New reply suggestions from Claude');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Could not get suggestions');
+        void refreshFromServer();
+      } finally {
+        setGeneratingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(postId);
+          return next;
+        });
+      }
+    },
+    [mergePosts, refreshFromServer]
+  );
+
+  // First time a post is opened without suggestions, ask Claude once (if it is set up).
+  useEffect(() => {
+    if (!drawerPostId || !aiStatus?.configured) return;
+    const p = posts.find((x) => x.id === drawerPostId);
+    if (!p || p.status === 'Replied' || p.aiGeneratedAt || p.aiStatus === 'working' || p.aiStatus === 'error') return;
+    if ((p.aiSuggestions || []).length > 0 || generatingIds.has(p.id)) return;
+    void handleGenerateSuggestions(p.id, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drawerPostId, aiStatus?.configured]);
 
   /** Admin settings are saved on the server (debounced, so typing the brand voice is smooth). */
   const handleUpdateAdminSettings = (patch: Partial<AdminSettings>) => {
@@ -1010,6 +1046,9 @@ export function App() {
         onSubmitForApproval={handleSubmitForApproval}
         onApproveAndPost={handleApproveAndPost}
         onRejectDraft={handleRejectDraft}
+        ai={aiStatus}
+        generatingSuggestions={drawerPost ? generatingIds.has(drawerPost.id) : false}
+        onGenerateSuggestions={(id) => void handleGenerateSuggestions(id)}
       />
 
       {/* ⌘K Command Palette */}

@@ -8,7 +8,7 @@ import { getDb, nowIso, parseJson, tx } from './db.mjs';
 import { writeAudit, SYSTEM_ACTOR } from './audit.mjs';
 import { getSettings } from './settings.mjs';
 import { accountsByHandle } from './watchlists.mjs';
-import { buildSuggestions, classifyCategories, formatTimeAgo, formatTimestampLabel, postTweetReply } from '../xApi.mjs';
+import { classifyCategories, formatTimeAgo, formatTimestampLabel, postTweetReply } from '../xApi.mjs';
 import { contentFeatures } from './learning/features.mjs';
 import { scorePosts } from './learning/scoring.mjs';
 
@@ -70,6 +70,11 @@ export function toTweetPost(r) {
     ageMin,
     why: r.why,
     aiSuggestions: parseJson(r.ai_suggestions, []),
+    aiStyles: parseJson(r.ai_styles, []),
+    aiGeneratedAt: r.ai_generated_at || null,
+    aiModel: r.ai_model || null,
+    aiStatus: r.ai_status || null,
+    aiError: r.ai_error || null,
     status: r.status,
     ownerId: r.owner_id,
     eligibleForApi: Boolean(r.eligible_for_api),
@@ -459,7 +464,7 @@ export function addManualPost({ authorName, handle, tweetUrl, text, topic }, act
       JSON.stringify(categories),
       nowIso(),
       `Manually added by ${actor.name} for team evaluation.`,
-      JSON.stringify(buildSuggestions(categories, cleanHandle))
+      '[]'
     );
   const id = Number(res.lastInsertRowid);
   writeAudit({ actor, action: 'Added viral post link', target: `${name} (#${id})`, ip: ctx.ip }, rootDir);

@@ -21,6 +21,7 @@ import { rescoreRecent } from './learning/scoring.mjs';
 import { addSource, listSources, pollSource, removeSource, updateSource } from './news/sources.mjs';
 import { clusterNewItems, crossCheckX, dismissStory, listStories, refreshStoryHeat } from './news/stories.mjs';
 import { runNewsCycle } from './news/cycle.mjs';
+import { aiConfigured, aiUsageToday, generateSuggestions, REPLY_MODEL } from './ai/replies.mjs';
 import {
   addAccount,
   createWatchlist,
@@ -57,6 +58,7 @@ function syncPayload(rootDir) {
     budget: getBudgetStatus(rootDir),
     settings: getSettings(rootDir),
     worker: workerStatus(rootDir),
+    ai: { configured: aiConfigured(rootDir), model: REPLY_MODEL, usage: aiUsageToday(rootDir) },
     serverTime: Date.now(),
   };
 }
@@ -230,6 +232,12 @@ export async function handleEngineRequest(req, res, { user, url, readJsonBody, s
         const result = await approveAndPost(id, body.finalText, user, ctx, rootDir);
         return sendJson(res, 200, result);
       }
+    }
+    const sugMatch = p.match(/^\/api\/engine\/posts\/(\d+)\/suggestions$/);
+    if (sugMatch && m === 'POST') {
+      // Any team member can ask Claude for (new) suggestions; the daily cap applies.
+      await generateSuggestions(sugMatch[1], { reason: 'manual', rootDir });
+      return sendJson(res, 200, { post: getPost(sugMatch[1], rootDir), ai: { usage: aiUsageToday(rootDir) } });
     }
     const postGet = p.match(/^\/api\/engine\/posts\/(\d+)$/);
     if (postGet && m === 'GET') {

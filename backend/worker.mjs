@@ -18,6 +18,7 @@ import { runDailyLearning } from './engine/learning/daily.mjs';
 import { pollDueAccounts } from './engine/watcher.mjs';
 import { runNewsCycle } from './engine/news/cycle.mjs';
 import { crossCheckX } from './engine/news/stories.mjs';
+import { autoDraftSuggestions } from './engine/ai/replies.mjs';
 
 const TICK_MS = 5_000;
 const LEASE_MS = 60_000;
@@ -105,7 +106,14 @@ const JOBS = [
       return r.skipped ? undefined : `daily learning done: ${r.summary}`;
     },
   },
-  // Still to come: alerts and drafted replies.
+  // ---- Claude reply suggestions ----
+  {
+    // Write 3 replies for likely-viral and starred posts before anyone opens them (daily cap applies).
+    name: 'draft-replies',
+    everyMs: 60_000,
+    run: () => autoDraftSuggestions({ limit: 4 }),
+  },
+  // Still to come: push alerts.
 ];
 
 function log(...args) {

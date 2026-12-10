@@ -92,43 +92,6 @@ export function classifyCategories(text, fallbackTopic) {
   return matched.slice(0, 2);
 }
 
-export function buildSuggestions(categories, handle) {
-  const primary = categories[0] || 'Uncensored AI';
-  if (primary === 'Uncensored AI') {
-    return [
-      `Open-weight & uncensored AI is moving fast — local control with zero vendor lock-in is huge.`,
-      `Great point ${handle}. Running evals on uncensored / open-weight models vs hosted APIs has gotten surprisingly close.`,
-      `What hardware or inference stack are you seeing the best latency on right now?`,
-    ];
-  }
-  if (primary === 'Vibe coding') {
-    return [
-      `Love this take, ${handle} — shipping fast works best when deterministic checks catch regressions before merge.`,
-      `We see the same pattern in production: AI-assisted velocity + strict type/test guardrails is the real unlock.`,
-      `Curious what your review loop looks like once the prototype crosses into production traffic?`,
-    ];
-  }
-  if (primary === 'Multimodal AI') {
-    return [
-      `The latency drop on multimodal workflows is the biggest shift this quarter — real-time UX changes everything.`,
-      `Great breakdown ${handle}. Are you running inference edge-first or batching frames server-side?`,
-      `This is where multimodal stops being a demo and becomes core product infrastructure.`,
-    ];
-  }
-  if (primary === 'Web3') {
-    return [
-      `Onchain verification paired with offchain compute is finally hitting usable latency.`,
-      `Strong point ${handle} — transparent settlement + verifiable agent actions is a killer combo.`,
-      `How are you handling key management and rate limits for autonomous flows?`,
-    ];
-  }
-  return [
-    `Sharp observation ${handle} — evaluation and data quality still separate real products from wrappers.`,
-    `We noticed the exact same bottleneck in production pipelines: observability matters more than prompt tweaks.`,
-    `Curious how your team benchmarks reliability across model updates?`,
-  ];
-}
-
 function engagementRank(p) {
   return (p.likes || 0) + (p.reposts || 0) * 2 + (p.replies || 0) * 1.5;
 }
@@ -300,7 +263,8 @@ export function mapTweets({ tweets, users, source, priority, topic, existingSet,
           priority === 'High'
             ? `High-Priority Watchlist (${handle}) · ${likes.toLocaleString()} likes, ${views.toLocaleString()} views (${momentum.toLocaleString()} views/min).`
             : `Live AI / Viral Search · ${likes.toLocaleString()} likes, ${views.toLocaleString()} views (${momentum.toLocaleString()} views/min).`,
-        aiSuggestions: buildSuggestions(categories, handle),
+        // Written by Claude (backend/engine/ai/replies.mjs), not templates.
+        aiSuggestions: [],
         authorFollowers: user.public_metrics?.followers_count ?? null,
         postedAt: createdAt.toISOString(),
         quotes,

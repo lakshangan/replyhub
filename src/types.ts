@@ -127,6 +127,8 @@ export interface EngineWorkerStatus {
 /** Server-side settings: posting rules + X read budget. */
 export interface EngineSettings extends AdminSettings {
   viralThreshold: number;
+  aiAutoDraft: boolean;
+  aiDailyLimit: number;
   costPerReadUsd: number;
   dailyReadCap: number;
   budgetShares: Record<BudgetCategory, number>;
@@ -185,6 +187,12 @@ export interface TweetPost {
   viralReason?: string | null;
   hook?: string | null;
   format?: string | null;
+  /** Claude-written suggestions: style of each, when and by which model, and status. */
+  aiStyles?: string[];
+  aiGeneratedAt?: string | null;
+  aiModel?: string | null;
+  aiStatus?: 'working' | 'ready' | 'error' | null;
+  aiError?: string | null;
 }
 
 export interface AuditEvent {

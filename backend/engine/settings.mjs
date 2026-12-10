@@ -17,6 +17,12 @@ export const DEFAULT_SETTINGS = {
   // A post is flagged "likely viral" when its predicted chance reaches this (0..1).
   viralThreshold: 0.5,
 
+  // ---- Claude reply suggestions ----
+  // Write suggestions automatically for likely-viral and starred posts.
+  aiAutoDraft: true,
+  // Most suggestion runs (automatic + on demand) per UTC day.
+  aiDailyLimit: 150,
+
   // ---- Posting rules (enforced on the server) ----
   pauseAllPosting: false,
   requireApproval: true,
@@ -65,6 +71,7 @@ export function updateSettings(patch, rootDir = process.cwd()) {
     switch (key) {
       case 'pauseAllPosting':
       case 'requireApproval':
+      case 'aiAutoDraft':
         clean[key] = Boolean(raw);
         break;
       case 'dailyReadCap': {
@@ -73,6 +80,7 @@ export function updateSettings(patch, rootDir = process.cwd()) {
         break;
       }
       case 'dailyPostLimit':
+      case 'aiDailyLimit':
       case 'hourlyPostLimit':
       case 'minDelayMinutes': {
         const v = clampInt(raw, 0, 10_000);

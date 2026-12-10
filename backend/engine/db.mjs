@@ -303,6 +303,19 @@ const MIGRATIONS = [
       CREATE INDEX idx_news_stories_heat ON news_stories(heat);
     `,
   },
+  {
+    version: 4,
+    name: 'claude reply suggestions',
+    sql: `
+      ALTER TABLE posts ADD COLUMN ai_styles TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE posts ADD COLUMN ai_generated_at TEXT;
+      ALTER TABLE posts ADD COLUMN ai_model TEXT;
+      ALTER TABLE posts ADD COLUMN ai_status TEXT;      -- working | ready | error
+      ALTER TABLE posts ADD COLUMN ai_error TEXT;
+      -- The old suggestions were fixed templates; clear them so Claude writes real ones.
+      UPDATE posts SET ai_suggestions = '[]';
+    `,
+  },
 ];
 
 function migrate(db) {

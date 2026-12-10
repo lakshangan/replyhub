@@ -45,7 +45,14 @@ export interface EngineSync {
   budget: EngineBudget;
   settings: EngineSettings;
   worker: EngineWorkerStatus;
+  ai: AiStatus;
   serverTime: number;
+}
+
+export interface AiStatus {
+  configured: boolean;
+  model: string;
+  usage: { generations: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; limit: number };
 }
 
 export interface WatchlistsResponse {
@@ -68,6 +75,8 @@ export const engine = {
     }),
   addPost: (p: { authorName: string; handle: string; tweetUrl: string; text: string; topic: TopicCategory }) =>
     call<{ post: TweetPost }>('/posts', 'POST', p),
+  /** Ask Claude for three new reply suggestions for this post. */
+  suggest: (id: number) => call<{ post: TweetPost; ai: { usage: AiStatus['usage'] } }>(`/posts/${id}/suggestions`, 'POST'),
   importPosts: (posts: TweetPost[]) => call<{ imported: number; posts: TweetPost[] }>('/posts/import', 'POST', { posts }),
 
   // ---- watchlists & stars ----

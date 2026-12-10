@@ -55,6 +55,17 @@ watched accounts itself; posts reach the browser through the free 15 s sync.
 Scoring uses `news_heat` (the hottest story a post matches by 2+ keywords) as a feature, shown as "Matches breaking news".
 Worker jobs: `news-sources` (every minute; each source has its own interval), `news-xcheck` (every 10 min).
 
+### Claude reply suggestions (`backend/engine/ai/replies.mjs`)
+The three suggestions in the post drawer are written by Claude (`claude-opus-5-5`, effort `low`, JSON-schema
+structured output, refusal fallback `fallbacks: "default"`), per post, using the brand voice from Admin
+settings (cached prefix), the post and its numbers, any hot news story it matches, and the team's last
+5 posted replies as style examples. Each suggestion has a style (Insight, Question, Contrarian, Data point,
+Witty) and is at most 280 characters.
+- Automatically (worker job `draft-replies`, every minute): likely-viral or starred posts under 3 hours old.
+- On demand: first time someone opens a post, and the "New suggestions" button.
+- Daily cap `aiDailyLimit` (default 150 runs); `aiAutoDraft` turns the automatic part off.
+- Credentials: `ANTHROPIC_API_KEY` in `.env`, or `ant auth login` on the server.
+
 ### Learning engine (`backend/engine/learning/`)
 | File | Job |
 |---|---|
@@ -78,6 +89,7 @@ Worker jobs: `watch-accounts` (30 s), `recheck-early` (1 min), `rescore-recent` 
 | `GET /api/engine/news`, `POST /api/engine/news/refresh` | stories + sources; read sources now |
 | `POST/PATCH/DELETE /api/engine/news/sources[/:id]` | manage sources (Admin) |
 | `POST /api/engine/news/stories/:id/{xcheck,dismiss}` | search X for a story (discovery budget); hide a story |
+| `POST /api/engine/posts/:id/suggestions` | ask Claude for 3 new reply suggestions (daily cap) |
 
 ---
 
