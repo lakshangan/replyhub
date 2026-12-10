@@ -56,15 +56,23 @@ Scoring uses `news_heat` (the hottest story a post matches by 2+ keywords) as a 
 Worker jobs: `news-sources` (every minute; each source has its own interval), `news-xcheck` (every 10 min).
 
 ### Claude reply suggestions (`backend/engine/ai/replies.mjs`)
-The three suggestions in the post drawer are written by Claude (`claude-opus-5-5`, effort `low`, JSON-schema
-structured output, refusal fallback `fallbacks: "default"`), per post, using the brand voice from Admin
-settings (cached prefix), the post and its numbers, any hot news story it matches, and the team's last
-5 posted replies as style examples. Each suggestion has a style (Insight, Question, Contrarian, Data point,
-Witty) and is at most 280 characters.
-- Automatically (worker job `draft-replies`, every minute): likely-viral or starred posts under 3 hours old.
-- On demand: first time someone opens a post, and the "New suggestions" button.
-- Daily cap `aiDailyLimit` (default 150 runs); `aiAutoDraft` turns the automatic part off.
-- Credentials: `ANTHROPIC_API_KEY` in `.env`, or `ant auth login` on the server.
+The three suggestions in the post drawer are written by Claude per post, from the brand voice (Admin
+settings), the post and its numbers, any hot news story it matches, and the team's last 5 posted replies.
+Each has a style (Insight, Question, Contrarian, Data point, Witty), is at most 280 characters, and the
+rules forbid invented numbers or claimed experience.
+
+Two providers (Admin setting `aiProvider`, or `AI_PROVIDER` in `.env`):
+- **`cli` (default)**: the local Claude Code CLI, run as `claude -p --output-format json --json-schema …
+  --tools "" --strict-mcp-config --no-session-persistence --effort low` from a temp folder, post on stdin,
+  using whatever account is logged in to `claude` on the machine running the app/worker. Found
+  automatically (npm global install or PATH) or via `CLAUDE_CLI_PATH`. Optional model: `aiCliModel`.
+  At most 2 CLI runs at once.
+- **`api`**: Anthropic SDK, `claude-opus-5-5`, effort low, JSON-schema output, `fallbacks: "default"`,
+  cached brand-voice prefix; `ANTHROPIC_API_KEY` or `ant auth login`.
+
+When: automatically (worker job `draft-replies`) for likely-viral or starred posts under 3 hours old;
+the first time anyone opens a post; and the "New suggestions" button. Daily cap `aiDailyLimit`
+(default 150); `aiAutoDraft` turns the automatic part off.
 
 ### Learning engine (`backend/engine/learning/`)
 | File | Job |

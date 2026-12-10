@@ -21,7 +21,7 @@ import { rescoreRecent } from './learning/scoring.mjs';
 import { addSource, listSources, pollSource, removeSource, updateSource } from './news/sources.mjs';
 import { clusterNewItems, crossCheckX, dismissStory, listStories, refreshStoryHeat } from './news/stories.mjs';
 import { runNewsCycle } from './news/cycle.mjs';
-import { aiConfigured, aiUsageToday, generateSuggestions, REPLY_MODEL } from './ai/replies.mjs';
+import { aiProviderInfo, aiUsageToday, generateSuggestions } from './ai/replies.mjs';
 import {
   addAccount,
   createWatchlist,
@@ -58,7 +58,7 @@ function syncPayload(rootDir) {
     budget: getBudgetStatus(rootDir),
     settings: getSettings(rootDir),
     worker: workerStatus(rootDir),
-    ai: { configured: aiConfigured(rootDir), model: REPLY_MODEL, usage: aiUsageToday(rootDir) },
+    ai: { ...aiProviderInfo(rootDir), usage: aiUsageToday(rootDir) },
     serverTime: Date.now(),
   };
 }

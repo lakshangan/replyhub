@@ -273,7 +273,9 @@ export const PostDrawer: React.FC<PostDrawerProps> = ({
                     : post.aiStatus === 'error'
                       ? `Could not write suggestions: ${post.aiError || 'unknown error'}`
                       : ai && !ai.configured
-                        ? 'Claude is not set up yet: add ANTHROPIC_API_KEY to the server’s .env to get suggestions here.'
+                        ? ai.provider === 'cli'
+                          ? 'The Claude CLI was not found on the server. Install Claude Code there and log in.'
+                          : 'Claude is not set up yet: add ANTHROPIC_API_KEY to the server’s .env to get suggestions here.'
                         : 'No suggestions yet.'}
                 </div>
               )}

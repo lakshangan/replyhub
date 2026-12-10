@@ -22,6 +22,10 @@ export const DEFAULT_SETTINGS = {
   aiAutoDraft: true,
   // Most suggestion runs (automatic + on demand) per UTC day.
   aiDailyLimit: 150,
+  // "cli" = the local Claude Code CLI (its logged-in account), "api" = Anthropic API key.
+  aiProvider: 'cli',
+  // CLI only: a model name or alias (e.g. "opus", "sonnet"); empty = the CLI's default.
+  aiCliModel: '',
 
   // ---- Posting rules (enforced on the server) ----
   pauseAllPosting: false,
@@ -116,6 +120,12 @@ export function updateSettings(patch, rootDir = process.cwd()) {
         clean[key] = next;
         break;
       }
+      case 'aiProvider':
+        if (raw === 'cli' || raw === 'api') clean[key] = raw;
+        break;
+      case 'aiCliModel':
+        if (typeof raw === 'string' && /^[A-Za-z0-9._\-\[\]]{0,60}$/.test(raw.trim())) clean[key] = raw.trim();
+        break;
       case 'brandVoice':
       case 'llmProvider':
         if (typeof raw === 'string') clean[key] = raw.slice(0, 4000);

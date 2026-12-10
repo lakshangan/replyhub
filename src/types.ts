@@ -129,6 +129,8 @@ export interface EngineSettings extends AdminSettings {
   viralThreshold: number;
   aiAutoDraft: boolean;
   aiDailyLimit: number;
+  aiProvider: 'cli' | 'api';
+  aiCliModel: string;
   costPerReadUsd: number;
   dailyReadCap: number;
   budgetShares: Record<BudgetCategory, number>;

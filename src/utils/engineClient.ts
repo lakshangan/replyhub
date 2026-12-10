@@ -50,9 +50,11 @@ export interface EngineSync {
 }
 
 export interface AiStatus {
+  /** "cli" = local Claude Code CLI, "api" = Anthropic API key */
+  provider: 'cli' | 'api';
   configured: boolean;
   model: string;
-  usage: { generations: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; limit: number };
+  usage: { generations: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; costUsd: number; limit: number };
 }
 
 export interface WatchlistsResponse {
