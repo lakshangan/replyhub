@@ -18,6 +18,9 @@ import {
 import { getSettings, updateSettings } from './settings.mjs';
 import { getInsights, runDailyLearning } from './learning/daily.mjs';
 import { rescoreRecent } from './learning/scoring.mjs';
+import { addSource, listSources, pollSource, removeSource, updateSource } from './news/sources.mjs';
+import { clusterNewItems, crossCheckX, dismissStory, listStories, refreshStoryHeat } from './news/stories.mjs';
+import { runNewsCycle } from './news/cycle.mjs';
 import {
   addAccount,
   createWatchlist,
@@ -97,6 +100,50 @@ export async function handleEngineRequest(req, res, { user, url, readJsonBody, s
       adminOnly(user);
       const result = runDailyLearning({ force: true, actor: user }, rootDir);
       return sendJson(res, 200, { summary: result.summary, insights: getInsights(rootDir) });
+    }
+
+    // ---- outside news ----
+    if (p === '/api/engine/news' && m === 'GET') {
+      const hours = Math.min(168, Math.max(1, Number(url.searchParams.get('hours')) || 48));
+      return sendJson(res, 200, { stories: listStories({ hours }, rootDir), sources: listSources(rootDir) });
+    }
+    if (p === '/api/engine/news/refresh' && m === 'POST') {
+      const r = await runNewsCycle(rootDir);
+      return sendJson(res, 200, { result: r, stories: listStories({}, rootDir), sources: listSources(rootDir) });
+    }
+    if (p === '/api/engine/news/sources' && m === 'POST') {
+      adminOnly(user);
+      const body = await readJsonBody(req);
+      const id = addSource(body, rootDir);
+      const src = getDb(rootDir).prepare('SELECT * FROM news_sources WHERE id = ?').get(id);
+      await pollSource(src, rootDir); // first look right away (records what is there)
+      writeAudit({ actor: user, action: 'Added news source', target: src.name, ip }, rootDir);
+      return sendJson(res, 201, { sources: listSources(rootDir) });
+    }
+    const srcMatch = p.match(/^\/api\/engine\/news\/sources\/(\d+)$/);
+    if (srcMatch && m === 'PATCH') {
+      adminOnly(user);
+      updateSource(srcMatch[1], await readJsonBody(req), rootDir);
+      return sendJson(res, 200, { sources: listSources(rootDir) });
+    }
+    if (srcMatch && m === 'DELETE') {
+      adminOnly(user);
+      const s = removeSource(srcMatch[1], rootDir);
+      writeAudit({ actor: user, action: 'Removed news source', target: s.name, ip }, rootDir);
+      return sendJson(res, 200, { sources: listSources(rootDir) });
+    }
+    const storyMatch = p.match(/^\/api\/engine\/news\/stories\/(\d+)\/(xcheck|dismiss)$/);
+    if (storyMatch && m === 'POST') {
+      if (storyMatch[2] === 'dismiss') {
+        dismissStory(storyMatch[1], rootDir);
+      } else {
+        const r = await crossCheckX({ storyId: storyMatch[1], userId: user.id }, rootDir);
+        if (r.reason) return sendJson(res, 400, { error: `Cannot search X: ${r.reason}` });
+        if (r.checked === 0) return sendJson(res, 429, { error: 'Discovery read budget is used up for today, or the story has too few keywords.' });
+        clusterNewItems(rootDir);
+        refreshStoryHeat(rootDir);
+      }
+      return sendJson(res, 200, { stories: listStories({}, rootDir) });
     }
 
     // ---- audit ----

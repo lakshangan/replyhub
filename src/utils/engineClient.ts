@@ -181,3 +181,52 @@ export const learning = {
   insights: () => call<EngineInsights>('/insights'),
   runNow: () => call<{ summary: string; insights: EngineInsights }>('/learning/run', 'POST'),
 };
+
+// ---- outside news ----
+
+export interface NewsStory {
+  id: number;
+  title: string;
+  keywords: string[];
+  topics: string[];
+  firstSeenAt: string;
+  lastSeenAt: string;
+  items: Array<{ title: string; url: string | null; publishedAt: string; score: number | null; source: string; official: boolean }>;
+  itemCount: number;
+  sourceCount: number;
+  official: boolean;
+  heat: number;
+  hot: boolean;
+  xPostsLocal: number;
+  xCheckedAt: string | null;
+  xFound: number | null;
+}
+
+export interface NewsSource {
+  id: number;
+  name: string;
+  kind: 'rss' | 'hn' | 'gnews' | 'page';
+  url: string;
+  linkPrefix: string | null;
+  topic: string | null;
+  official: boolean;
+  weight: number;
+  everyMin: number;
+  enabled: boolean;
+  lastCheckedAt: string | null;
+  lastOkAt: string | null;
+  lastError: string | null;
+  itemsSeen: number;
+}
+
+export const news = {
+  list: () => call<{ stories: NewsStory[]; sources: NewsSource[] }>('/news'),
+  refresh: () => call<{ stories: NewsStory[]; sources: NewsSource[] }>('/news/refresh', 'POST'),
+  addSource: (s: { name?: string; kind: NewsSource['kind']; url: string; linkPrefix?: string; official?: boolean; everyMin?: number; topic?: string }) =>
+    call<{ sources: NewsSource[] }>('/news/sources', 'POST', s),
+  updateSource: (id: number, patch: Partial<Pick<NewsSource, 'enabled' | 'official' | 'weight' | 'everyMin'>>) =>
+    call<{ sources: NewsSource[] }>(`/news/sources/${id}`, 'PATCH', patch),
+  removeSource: (id: number) => call<{ sources: NewsSource[] }>(`/news/sources/${id}`, 'DELETE'),
+  searchX: (storyId: number) => call<{ stories: NewsStory[] }>(`/news/stories/${storyId}/xcheck`, 'POST'),
+  dismiss: (storyId: number) => call<{ stories: NewsStory[] }>(`/news/stories/${storyId}/dismiss`, 'POST'),
+};

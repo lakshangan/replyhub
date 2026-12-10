@@ -199,8 +199,9 @@ export function updateBaselines(rootDir = process.cwd()) {
 }
 
 /**
- * Move watchlist accounts between tier A (checked every 5 min) and B (every 15 min)
- * by how often they go viral. Needs 5+ posts with known outcomes; starred accounts
+ * Move watchlist accounts between tier A (checked every 5 min) and B (every 15 min).
+ * The top quarter by viral hit rate goes to A, the rest to B. Needs 5+ posts with
+ * known outcomes; starred accounts
  * stay in S and discovered ones in C, because those are the team's choice.
  */
 export function retierAccounts(rootDir = process.cwd()) {
@@ -218,7 +219,7 @@ export function retierAccounts(rootDir = process.cwd()) {
     for (const r of rows) {
       const rr = rated.find((x) => x.id === r.id);
       // Not enough history yet: leave the tier alone (S from an old star falls back to B).
-      const next = rr ? (rr.rate >= 0.15 || topQuarter.has(r.id) ? 'A' : 'B') : r.tier === 'A' ? 'A' : 'B';
+      const next = rr ? (topQuarter.has(r.id) ? 'A' : 'B') : r.tier === 'A' ? 'A' : 'B';
       if (next !== r.tier) {
         db.prepare('UPDATE watch_accounts SET tier = ?, updated_at = ? WHERE id = ?').run(next, nowIso(), r.id);
         changes.push({ handle: `@${r.handle}`, from: r.tier, to: next });

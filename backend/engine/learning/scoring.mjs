@@ -31,7 +31,13 @@ export function loadContext(rootDir = process.cwd()) {
   const accounts = new Map(db.prepare('SELECT * FROM watch_accounts').all().map((a) => [a.id, a]));
   const heat = getState(db, 'learning:topicHeat', {});
   const curve = getState(db, 'learning:growthCurve', null) || DEFAULT_GROWTH_CURVE;
-  return { accounts, topicHeat: new Map(Object.entries(heat || {})), curve };
+  // Hot outside-news stories from the last 12 hours (see news/stories.mjs).
+  const since = new Date(Date.now() - 12 * 3_600_000).toISOString();
+  const hotStories = db
+    .prepare('SELECT heat, keywords FROM news_stories WHERE heat >= 1 AND last_seen_at >= ? AND dismissed = 0')
+    .all(since)
+    .map((s) => ({ heat: s.heat, keywords: parseJson(s.keywords, []).slice(0, 6) }));
+  return { accounts, topicHeat: new Map(Object.entries(heat || {})), curve, hotStories };
 }
 
 function snapshotsFor(db, postId) {

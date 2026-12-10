@@ -44,6 +44,17 @@ Up to ~20 accounts share one search (`from:a OR from:b … -is:retweet -is:reply
 429s pause the watcher until X's reset time. While the worker is running, the app does not read
 watched accounts itself; posts reach the browser through the free 15 s sync.
 
+### Outside news (`backend/engine/news/`) — free, no X reads
+| File | Job |
+|---|---|
+| `fetchers.mjs` | RSS/Atom, Hacker News (Algolia API), Google News searches, and web pages watched for new links. Conditional GETs (ETag), timeouts, size limit, clear User-Agent. |
+| `sources.mjs` | Default sources (Fed, SEC, White House, OpenAI, Anthropic, Google AI, Hugging Face, HN, TechCrunch, The Verge, CoinDesk, Cointelegraph, three Google News searches) plus Admin-managed ones. Private/local URLs are refused; only http(s) links are stored. A source's first read is recorded silently so old articles are not reported as news. |
+| `stories.mjs` | Groups items from different outlets into stories (keyword overlap weighted by rarity), computes heat (outlets × source weight × community score, half-life 4 h; a major official statement such as the Fed is hot on its own), counts matching X posts we already have, and for hot stories runs one small X search (10 posts, discovery budget, at most hourly per story). |
+| `cycle.mjs` | One pass: read due sources → group → heat; when a story turns hot, recent posts are re-scored. |
+
+Scoring uses `news_heat` (the hottest story a post matches by 2+ keywords) as a feature, shown as "Matches breaking news".
+Worker jobs: `news-sources` (every minute; each source has its own interval), `news-xcheck` (every 10 min).
+
 ### Learning engine (`backend/engine/learning/`)
 | File | Job |
 |---|---|
@@ -64,6 +75,9 @@ Worker jobs: `watch-accounts` (30 s), `recheck-early` (1 min), `rescore-recent` 
 | `POST /api/engine/posts/:id/{claim,release,submit,reject,approve}` | team workflow |
 | `GET /api/engine/budget`, `GET/PATCH /api/engine/settings` | read budget and settings (PATCH: Admin) |
 | `GET /api/engine/insights`, `POST /api/engine/learning/run` | learning curve, patterns, model; run learning now (Admin) |
+| `GET /api/engine/news`, `POST /api/engine/news/refresh` | stories + sources; read sources now |
+| `POST/PATCH/DELETE /api/engine/news/sources[/:id]` | manage sources (Admin) |
+| `POST /api/engine/news/stories/:id/{xcheck,dismiss}` | search X for a story (discovery budget); hide a story |
 
 ---
 

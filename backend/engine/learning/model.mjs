@@ -25,6 +25,7 @@ export function heuristicModel() {
     followers: 0.12,
     age: -0.35,
     topic_heat: 0.5,
+    news_heat: 0.6,
     author_hit_rate: 2.5,
     starred: 0.3,
   });

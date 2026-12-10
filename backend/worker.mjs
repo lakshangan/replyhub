@@ -16,6 +16,8 @@ import { collectOutcomes, recheckDue } from './engine/learning/collect.mjs';
 import { rescoreRecent } from './engine/learning/scoring.mjs';
 import { runDailyLearning } from './engine/learning/daily.mjs';
 import { pollDueAccounts } from './engine/watcher.mjs';
+import { runNewsCycle } from './engine/news/cycle.mjs';
+import { crossCheckX } from './engine/news/stories.mjs';
 
 const TICK_MS = 5_000;
 const LEASE_MS = 60_000;
@@ -47,6 +49,29 @@ const JOBS = [
     name: 'watch-accounts',
     everyMs: 30_000,
     run: () => pollDueAccounts(),
+  },
+  // ---- outside news (free) ----
+  {
+    // Fed, SEC, White House, AI labs, Hacker News, news sites, Google News searches, watched pages.
+    name: 'news-sources',
+    everyMs: 60_000,
+    run: async () => {
+      const r = await runNewsCycle();
+      const parts = [];
+      if (r.newItems) parts.push(`${r.newItems} new item(s) from ${r.sourcesRead} source(s)`);
+      for (const s of r.newlyHot) parts.push(`HOT${s.official ? ' (official)' : ''}: ${s.title}`);
+      if (r.errors.length) parts.push(`source errors: ${r.errors.join(' | ')}`);
+      return parts.length ? parts.join(' · ') : undefined;
+    },
+  },
+  {
+    // One small X search per hot story (max 3 per run, each story at most hourly; discovery budget).
+    name: 'news-xcheck',
+    everyMs: 10 * 60_000,
+    run: async () => {
+      const r = await crossCheckX({ limit: 3 });
+      return r.checked ? `cross-checked ${r.checked} hot story(ies) on X: ${r.found} post(s)` : undefined;
+    },
   },
   // ---- learning engine ----
   {

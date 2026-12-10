@@ -24,6 +24,7 @@ export type NavPage =
   | 'My Drafts'
   | 'Watchlist'
   | 'Engine Insights'
+  | 'News Signals'
   | 'Accounts & Team'
   | 'API Cost'
   | 'Admin & Audit';

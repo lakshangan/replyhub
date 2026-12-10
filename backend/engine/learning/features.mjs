@@ -4,6 +4,8 @@
 // live scoring (from the newest snapshot), so what the model learns is exactly
 // what it sees when it predicts.
 
+import { keywordHits } from '../news/text.mjs';
+
 // ---------------------------------------------------------------- content
 
 export const HOOKS = [
@@ -123,6 +125,7 @@ export const FEATURE_NAMES = [
   'hour_cos',
   'weekend',
   'topic_heat', // how hot this post's topics are today vs the last 7 days
+  'news_heat', // the post is about a story that is hot in outside news right now
   'author_hit_rate', // how often this author has gone viral before
   'starred',
   'watchlist',
@@ -150,6 +153,7 @@ export const FEATURE_LABELS = {
   hour_cos: 'Time of day',
   weekend: 'Weekend',
   topic_heat: 'Hot topic today',
+  news_heat: 'Matches breaking news',
   author_hit_rate: 'Account often goes viral',
   starred: 'Starred account',
   watchlist: 'Watchlist account',
@@ -197,6 +201,14 @@ export function buildFeatures(post, snap, prevSnap, ctx = {}) {
     topicHeat = Math.max(...cats.map((c) => ctx.topicHeat.get(c) ?? 0));
   }
 
+  // Outside news: the hottest story this post is about (2+ of its keywords).
+  let newsHeat = 0;
+  if (ctx.hotStories && ctx.hotStories.length) {
+    for (const st of ctx.hotStories) {
+      if (st.heat > newsHeat && keywordHits(post.text, st.keywords) >= 2) newsHeat = st.heat;
+    }
+  }
+
   const hitRate = account && account.labeled_posts > 0 ? (account.viral_hits + 0.5) / (account.labeled_posts + 5) : 0.1;
 
   const x = {
@@ -213,6 +225,7 @@ export function buildFeatures(post, snap, prevSnap, ctx = {}) {
     hour_cos: Math.cos((2 * Math.PI * hour) / 24),
     weekend: day === 0 || day === 6 ? 1 : 0,
     topic_heat: Math.max(-2, Math.min(2, topicHeat)),
+    news_heat: Math.log1p(newsHeat),
     author_hit_rate: hitRate,
     starred: account?.starred ? 1 : 0,
     watchlist: account && account.source !== 'discovered' ? 1 : 0,

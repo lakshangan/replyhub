@@ -49,6 +49,7 @@ import { ModalDialog } from './components/ModalDialog';
 import { AuthScreen } from './components/AuthScreen';
 import { EngineBudgetCard } from './components/EngineBudgetCard';
 import { EngineInsightsView } from './components/EngineInsightsView';
+import { NewsSignalsView } from './components/NewsSignalsView';
 import { engine, EngineError, EngineSync, migrateBrowserStorageOnce, WatchlistsResponse } from './utils/engineClient';
 
 // The browser no longer polls X every 45s; the engine worker takes over polling in step 1.
@@ -93,6 +94,10 @@ const SECTION_HEADERS: Record<NavPage, { title: string; subtitle: string }> = {
   'My Drafts': {
     title: 'My Drafts & Claims',
     subtitle: 'Posts you have claimed, drafted, or submitted for approval.',
+  },
+  'News Signals': {
+    title: 'News Signals',
+    subtitle: 'Official statements, news sites and communities, grouped into stories and checked against X.',
   },
   'Engine Insights': {
     title: 'Engine Insights',
@@ -883,6 +888,16 @@ export function App() {
             accounts={watchAccounts}
             onChanged={applyWatchlists}
             onNotify={notify}
+          />
+        )}
+
+        {activePage === 'News Signals' && (
+          <NewsSignalsView
+            posts={posts}
+            isAdmin={actor.role === 'Admin'}
+            onOpenPost={(id) => setDrawerPostId(id)}
+            onNotify={notify}
+            onPostsChanged={() => void refreshFromServer()}
           />
         )}
 

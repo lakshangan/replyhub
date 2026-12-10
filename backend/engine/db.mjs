@@ -238,6 +238,71 @@ const MIGRATIONS = [
       );
     `,
   },
+  {
+    version: 3,
+    name: 'news sources and stories',
+    sql: `
+      -- Outside sources the engine reads (no X reads, free).
+      CREATE TABLE news_sources (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,                    -- rss | hn | gnews | page
+        url TEXT NOT NULL,                     -- feed URL, page URL, or Google News query for gnews
+        link_prefix TEXT,                      -- page watcher: only links starting with this count
+        topic TEXT,                            -- optional topic hint (e.g. 'Web3')
+        official INTEGER NOT NULL DEFAULT 0,   -- official body (Fed, SEC, a lab's own blog)
+        weight REAL NOT NULL DEFAULT 1,        -- how much one item from here counts
+        every_min INTEGER NOT NULL DEFAULT 15,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        etag TEXT,
+        last_modified TEXT,
+        last_checked_at TEXT,
+        last_ok_at TEXT,
+        last_error TEXT,
+        items_seen INTEGER NOT NULL DEFAULT 0,
+        baseline_done INTEGER NOT NULL DEFAULT 0,  -- page watcher: first look only records links
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        UNIQUE(kind, url)
+      );
+
+      CREATE TABLE news_items (
+        id INTEGER PRIMARY KEY,
+        source_id INTEGER NOT NULL REFERENCES news_sources(id) ON DELETE CASCADE,
+        guid TEXT NOT NULL,
+        title TEXT NOT NULL,
+        url TEXT,
+        summary TEXT NOT NULL DEFAULT '',
+        published_at TEXT,
+        fetched_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        native_score INTEGER,                  -- e.g. Hacker News points
+        tokens TEXT NOT NULL DEFAULT '[]',
+        story_id INTEGER,
+        silent INTEGER NOT NULL DEFAULT 0,     -- recorded on a first look, not news
+        UNIQUE(source_id, guid)
+      );
+      CREATE INDEX idx_news_items_story ON news_items(story_id);
+      CREATE INDEX idx_news_items_fetched ON news_items(fetched_at);
+
+      -- Items about the same thing, across sources.
+      CREATE TABLE news_stories (
+        id INTEGER PRIMARY KEY,
+        title TEXT NOT NULL,
+        keywords TEXT NOT NULL DEFAULT '[]',
+        topics TEXT NOT NULL DEFAULT '[]',
+        first_seen_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        items INTEGER NOT NULL DEFAULT 0,
+        sources INTEGER NOT NULL DEFAULT 0,
+        official INTEGER NOT NULL DEFAULT 0,
+        heat REAL NOT NULL DEFAULT 0,
+        x_posts_local INTEGER NOT NULL DEFAULT 0,  -- matching X posts we already have (free)
+        x_checked_at TEXT,                          -- last X search for this story
+        x_found INTEGER,                            -- posts that search returned
+        dismissed INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX idx_news_stories_heat ON news_stories(heat);
+    `,
+  },
 ];
 
 function migrate(db) {
