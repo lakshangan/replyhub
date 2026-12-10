@@ -11,6 +11,8 @@ export interface FetchViralResponse {
     queryUsed: string;
     fetchedAt: string;
     skippedWatchlist?: boolean;
+    /** The engine worker is watching accounts, so the app only ran the keyword search. */
+    watcherRunning?: boolean;
     skippedKeyword?: boolean;
     budget?: EngineBudget;
   };

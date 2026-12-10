@@ -29,6 +29,21 @@ backend/worker.mjs (npm run worker) ── always-on jobs ───────�
   API Cost page). Step 0 only expires claims and watches the budget; later steps add polling, scoring,
   alerts and nightly learning as new jobs.
 
+### Watcher (`backend/engine/watcher.mjs`) — the main X reader
+Worker job `watch-accounts` (every 30 s) checks accounts that are due:
+| Tier | Who | Every | Budget |
+|---|---|---|---|
+| S | starred | 2 min (never slowed) | starred |
+| A | watchlist accounts that often go viral (set nightly) | 5 min | watchlist |
+| B | other watchlist accounts | 15 min | watchlist |
+| C | top 30 discovered suggestions | 60 min | discovery |
+
+Non-starred accounts are checked 3x less often in hours they almost never post in (once 20+ posts are known).
+Up to ~20 accounts share one search (`from:a OR from:b … -is:retweet -is:reply`, ≤ 512 chars), with
+`start_time` = the group's last check minus 1 minute, so only new posts are returned (X bills per post).
+429s pause the watcher until X's reset time. While the worker is running, the app does not read
+watched accounts itself; posts reach the browser through the free 15 s sync.
+
 ### Learning engine (`backend/engine/learning/`)
 | File | Job |
 |---|---|
@@ -38,7 +53,7 @@ backend/worker.mjs (npm run worker) ── always-on jobs ───────�
 | `collect.mjs` | The only parts that spend X reads: early re-checks and final ~24h numbers, batched 100 per call, budget-checked. |
 | `daily.mjs` | Once per UTC day: label outcomes (viral = 3x the account's usual, top 10% of its follower tier, breakout, or 1M+ views), grade yesterday's predictions, update account baselines, learn the growth curve, compare the latest day with the 7 before (topics, hooks, formats, hours, tiers), retrain and keep the new model only if it beats the current one, write the daily report. |
 
-Worker jobs: `recheck-early` (1 min), `rescore-recent` (10 min), `collect-outcomes` (30 min), `daily-learning` (once a day after 01:00 UTC). Admins can also run learning from the Engine Insights page.
+Worker jobs: `watch-accounts` (30 s), `recheck-early` (1 min), `rescore-recent` (10 min), `collect-outcomes` (30 min), `daily-learning` (once a day after 01:00 UTC). Admins can also run learning from the Engine Insights page.
 
 ### Engine API (all require sign-in)
 | Route | What |

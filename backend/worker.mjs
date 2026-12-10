@@ -15,6 +15,7 @@ import { getBudgetStatus } from './engine/budget.mjs';
 import { collectOutcomes, recheckDue } from './engine/learning/collect.mjs';
 import { rescoreRecent } from './engine/learning/scoring.mjs';
 import { runDailyLearning } from './engine/learning/daily.mjs';
+import { pollDueAccounts } from './engine/watcher.mjs';
 
 const TICK_MS = 5_000;
 const LEASE_MS = 60_000;
@@ -39,6 +40,13 @@ const JOBS = [
       if (pct >= 90) return `read budget ${pct}% used today (${b.used}/${b.cap})`;
       return undefined;
     },
+  },
+  // ---- watcher: the main X reader ----
+  {
+    // Starred every 2 min, watchlists every 5-15 min, discovered hourly; new posts only.
+    name: 'watch-accounts',
+    everyMs: 30_000,
+    run: () => pollDueAccounts(),
   },
   // ---- learning engine ----
   {
@@ -72,7 +80,7 @@ const JOBS = [
       return r.skipped ? undefined : `daily learning done: ${r.summary}`;
     },
   },
-  // Still to come: tiered watchlist polling (step 1), alerts and drafted replies (step 2).
+  // Still to come: alerts and drafted replies.
 ];
 
 function log(...args) {

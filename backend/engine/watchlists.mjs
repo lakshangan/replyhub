@@ -22,6 +22,31 @@ export const DEFAULT_LISTS = [
   },
 ];
 
+/** How often each tier is checked for new posts. */
+export const TIER_INTERVAL_MIN = { S: 2, A: 5, B: 15, C: 60 };
+/** Checked this many times less often during hours the account almost never posts. */
+export const QUIET_HOUR_SLOWDOWN = 3;
+
+/**
+ * Minutes between checks for this account right now. Accounts we know well
+ * (20+ posts seen) are checked less often in hours they rarely post in.
+ * Starred accounts are never slowed down.
+ */
+export function checkIntervalMin(row, now = new Date()) {
+  const tier = row.starred ? 'S' : row.tier || 'B';
+  const base = TIER_INTERVAL_MIN[tier] ?? TIER_INTERVAL_MIN.B;
+  if (row.starred) return base;
+  const hours = parseJson(row.active_hours, null);
+  if (Array.isArray(hours)) {
+    const total = hours.reduce((a, b) => a + b, 0);
+    const h = now.getUTCHours();
+    // Quiet = this hour and its neighbours hold under 2% of the account's posts.
+    const near = (hours[h] || 0) + (hours[(h + 1) % 24] || 0) + (hours[(h + 23) % 24] || 0);
+    if (total >= 20 && near / total < 0.02) return base * QUIET_HOUR_SLOWDOWN;
+  }
+  return base;
+}
+
 export function normalizeHandle(raw) {
   const h = String(raw || '')
     .trim()
@@ -83,6 +108,10 @@ function mapAccount(r) {
     medianViews: r.median_views,
     activeHours: parseJson(r.active_hours, null),
     readsSpent: r.reads_spent,
+    checkEveryMin: checkIntervalMin(r),
+    nextCheckAt: r.last_checked_at
+      ? new Date(new Date(r.last_checked_at).getTime() + checkIntervalMin(r) * 60_000).toISOString()
+      : null,
     postsToday: r.posts_today ?? 0,
     notes: r.notes,
     createdAt: r.created_at,

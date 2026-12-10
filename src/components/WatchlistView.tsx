@@ -13,11 +13,21 @@ interface WatchlistViewProps {
 type Filter = 'all' | 'starred' | 'unsorted' | 'discovered' | number;
 
 const TIER_LABEL: Record<WatchlistAccount['tier'], string> = {
-  S: 'S · fastest',
-  A: 'A',
+  S: 'S · starred',
+  A: 'A · top',
   B: 'B',
-  C: 'C · slowest',
+  C: 'C · discovered',
 };
+
+function everyLabel(min: number): string {
+  return min >= 60 ? `every ${Math.round(min / 60)}h` : `every ${min} min`;
+}
+
+function untilLabel(iso: string | null): string {
+  if (!iso) return 'on next pass';
+  const min = Math.round((new Date(iso).getTime() - Date.now()) / 60000);
+  return min <= 0 ? 'due now' : `in ${min} min`;
+}
 
 function relTime(iso: string | null): string {
   if (!iso) return 'Not yet';
@@ -124,9 +134,10 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({ lists, accounts, o
       <div className="kpi-card">
         <strong style={{ fontSize: 15 }}>Watchlists &amp; Starred Accounts</strong>
         <p style={{ margin: '4px 0 12px', fontSize: 12.5, color: 'var(--muted)', lineHeight: 1.5 }}>
-          The engine spends X reads in this order: <strong>★ Starred</strong> (checked every 1–2 min, alert on every
-          post, never slowed down) → <strong>Watchlists</strong> (every 3–15 min) → <strong>Discovered</strong>{' '}
-          (hourly suggestions). Star the few accounts where being first matters most.
+          The engine worker checks accounts in this order: <strong>★ Starred</strong> every 2 min (never slowed
+          down) → <strong>Watchlist</strong> accounts that often go viral every 5 min, the rest every 15 min →{' '}
+          <strong>Discovered</strong> suggestions hourly. It only asks X for posts newer than its last look, so a
+          quiet account costs nothing. Star the few accounts where being first matters most.
         </p>
 
         <form onSubmit={(e) => void handleAdd(e)} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -257,7 +268,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({ lists, accounts, o
                 <th>Posts today</th>
                 <th>Posts seen</th>
                 <th>Reads spent</th>
-                <th>Last checked</th>
+                <th>Checked</th>
                 <th>Watching</th>
                 <th></th>
               </tr>
@@ -319,14 +330,25 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({ lists, accounts, o
                     </select>
                   </td>
                   <td>
-                    <span className="cat-pill" title="S = starred (fastest), A/B = watchlist, C = discovered (slowest)">
-                      {TIER_LABEL[a.tier]}
+                    <span
+                      className="cat-pill"
+                      title="S = starred (every 2 min), A = goes viral often (5 min), B = watchlist (15 min), C = discovered (hourly). Slower in hours the account rarely posts."
+                    >
+                      {TIER_LABEL[a.starred ? 'S' : a.tier]}
+                    </span>
+                    <span style={{ display: 'block', fontSize: 10.5, color: 'var(--muted)', marginTop: 3 }}>
+                      {everyLabel(a.checkEveryMin)}
                     </span>
                   </td>
                   <td>{a.postsToday}</td>
                   <td>{a.postsSeen}</td>
                   <td>{a.readsSpent}</td>
-                  <td style={{ color: 'var(--muted)' }}>{relTime(a.lastCheckedAt)}</td>
+                  <td style={{ color: 'var(--muted)', fontSize: 12 }}>
+                    {relTime(a.lastCheckedAt)}
+                    {a.enabled && (a.listEnabled || a.starred) && (
+                      <span style={{ display: 'block', fontSize: 10.5 }}>next {untilLabel(a.nextCheckAt)}</span>
+                    )}
+                  </td>
                   <td>
                     <button
                       type="button"

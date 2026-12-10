@@ -562,7 +562,8 @@ export function App() {
         notify(
           `+${meta.addedCount} new posts · ${meta.fetchedCount} reads ($${meta.readCostUsd.toFixed(3)})` +
             (meta.skippedKeyword ? ' · keyword search skipped (budget)' : '') +
-            (meta.skippedWatchlist ? ' · watchlist skipped (budget)' : '')
+            (meta.skippedWatchlist ? ' · watchlist skipped (budget)' : '') +
+            (meta.watcherRunning ? ' · accounts are watched by the engine' : '')
         );
       } else if (!silent) {
         notify(`X feed synced — nothing new (${meta.fetchedCount} reads)`);
@@ -578,21 +579,26 @@ export function App() {
     }
   };
 
+  // One fetch after sign-in, but only once we know the worker is NOT running
+  // (workerStatus arrives with the first sync); otherwise the watcher has it covered.
   useEffect(() => {
-    if (isAuthenticated && !hasAutoFetched) {
+    if (isAuthenticated && !hasAutoFetched && workerStatus) {
       setHasAutoFetched(true);
-      void handleFetchLivePosts('All', undefined, true);
+      if (!workerStatus.alive) void handleFetchLivePosts('All', undefined, true);
     }
-  }, [isAuthenticated, hasAutoFetched]);
+  }, [isAuthenticated, hasAutoFetched, workerStatus]);
 
   // Automatic live refresh when enabled (every 5 min; each one costs X reads).
+  // Not needed while the engine worker runs: its watcher collects posts and they
+  // arrive here through the free 15-second sync.
+  const watcherRunning = Boolean(workerStatus?.alive);
   useEffect(() => {
-    if (!isAuthenticated || !autoRefreshEnabled) return;
+    if (!isAuthenticated || !autoRefreshEnabled || watcherRunning) return;
     const interval = setInterval(() => {
       void handleFetchLivePosts(selectedTopic, undefined, true);
     }, AUTO_REFRESH_MS);
     return () => clearInterval(interval);
-  }, [isAuthenticated, autoRefreshEnabled, selectedTopic, searchTagQuery]);
+  }, [isAuthenticated, autoRefreshEnabled, selectedTopic, searchTagQuery, watcherRunning]);
 
   const handleLoadRegionalTrends = async (
     regionToLoad: RegionCode = regionalRegion,

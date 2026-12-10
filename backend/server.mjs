@@ -18,7 +18,7 @@ import {
   verifyRepliesBatch,
   verifyReplyPosted,
 } from './xApi.mjs';
-import { handleEngineRequest } from './engine/routes.mjs';
+import { handleEngineRequest, workerStatus } from './engine/routes.mjs';
 import { allowance, BudgetExceededError, getBudgetStatus, recordReads } from './engine/budget.mjs';
 import { getDb, getState, setState } from './engine/db.mjs';
 import { writeAudit } from './engine/audit.mjs';
@@ -80,7 +80,11 @@ async function handleViralFetch(req, res, url, user) {
   const topic = body.topic || url.searchParams.get('topic') || 'All';
   const query = body.query || url.searchParams.get('query') || '';
   const maxResults = Math.min(50, Math.max(10, Number(body.maxResults || url.searchParams.get('maxResults')) || 15));
-  const includeWatchlist = body.includeWatchlist !== undefined ? Boolean(body.includeWatchlist) : true;
+  // When the worker is running, its watcher already checks every watched account;
+  // reading them again from the app would pay twice for the same posts.
+  const watcherRunning = workerStatus().alive;
+  const includeWatchlist =
+    !watcherRunning && (body.includeWatchlist !== undefined ? Boolean(body.includeWatchlist) : true);
 
   ensureSeedData();
   const db = getDb();
@@ -137,6 +141,7 @@ async function handleViralFetch(req, res, url, user) {
       ...m,
       addedCount: stored.inserted,
       watchlistCount: stored.posts.filter((p) => p.source === 'Watchlist').length,
+      watcherRunning,
       keywordCount: stored.posts.filter((p) => p.source === 'Keyword Search').length,
       budget: getBudgetStatus(),
     },

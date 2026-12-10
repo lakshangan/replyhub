@@ -98,6 +98,9 @@ export interface WatchlistAccount {
   readsSpent: number;
   postsToday: number;
   notes: string;
+  /** How often the engine's watcher checks this account right now (minutes). */
+  checkEveryMin: number;
+  nextCheckAt: string | null;
 }
 
 export type BudgetCategory = 'starred' | 'watchlist' | 'recheck' | 'discovery' | 'ops';

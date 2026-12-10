@@ -133,7 +133,18 @@ function engagementRank(p) {
   return (p.likes || 0) + (p.reposts || 0) * 2 + (p.replies || 0) * 1.5;
 }
 
-export async function runXSearch({ bearerToken, searchQuery, maxResults, sortOrder = 'relevancy', sinceId }) {
+// Only for local testing against a fake X server; never set in production.
+const X_API_BASE = (process.env.X_API_BASE_URL || 'https://api.x.com').replace(/\/$/, '');
+
+export async function runXSearch({
+  bearerToken,
+  searchQuery,
+  maxResults,
+  sortOrder = 'relevancy',
+  sinceId,
+  startTime,
+  nextToken,
+}) {
   // X requires max_results between 10 and 100 for recent search.
   const clampedMax = Math.max(10, Math.min(100, Number(maxResults) || 15));
   const params = new URLSearchParams({
@@ -149,8 +160,11 @@ export async function runXSearch({ bearerToken, searchQuery, maxResults, sortOrd
   // since_id: only return posts newer than the last one we read, so a poll that
   // finds nothing new costs nothing.
   if (sinceId && /^\d+$/.test(String(sinceId))) params.set('since_id', String(sinceId));
+  // start_time: only posts created after our last look (the watcher uses this).
+  if (!sinceId && startTime) params.set('start_time', new Date(startTime).toISOString().replace(/\.\d{3}Z$/, 'Z'));
+  if (nextToken) params.set('next_token', String(nextToken));
 
-  const apiUrl = `https://api.x.com/2/tweets/search/recent?${params.toString()}`;
+  const apiUrl = `${X_API_BASE}/2/tweets/search/recent?${params.toString()}`;
   const response = await fetch(apiUrl, {
     headers: {
       Authorization: `Bearer ${bearerToken}`,
@@ -162,6 +176,8 @@ export async function runXSearch({ bearerToken, searchQuery, maxResults, sortOrd
     const detail = payload?.detail || payload?.title || `X API error (${response.status})`;
     const err = new Error(detail);
     err.status = response.status;
+    const reset = Number(response.headers.get('x-rate-limit-reset'));
+    if (Number.isFinite(reset) && reset > 0) err.retryAt = reset * 1000;
     throw err;
   }
 
@@ -169,6 +185,7 @@ export async function runXSearch({ bearerToken, searchQuery, maxResults, sortOrd
     tweets: attachMediaTypes(payload),
     users: Array.isArray(payload.includes?.users) ? payload.includes.users : [],
     newestId: payload.meta?.newest_id || null,
+    nextToken: payload.meta?.next_token || null,
   };
 }
 
@@ -206,7 +223,7 @@ export async function lookupTweets({ ids, rootDir = process.cwd() }) {
     'user.fields': 'name,username,public_metrics,verified',
     'media.fields': 'type',
   });
-  const response = await fetch(`https://api.x.com/2/tweets?${params.toString()}`, {
+  const response = await fetch(`${X_API_BASE}/2/tweets?${params.toString()}`, {
     headers: { Authorization: `Bearer ${bearerToken}` },
   });
   const payload = await response.json().catch(() => ({}));

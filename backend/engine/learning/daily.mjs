@@ -198,6 +198,36 @@ export function updateBaselines(rootDir = process.cwd()) {
   });
 }
 
+/**
+ * Move watchlist accounts between tier A (checked every 5 min) and B (every 15 min)
+ * by how often they go viral. Needs 5+ posts with known outcomes; starred accounts
+ * stay in S and discovered ones in C, because those are the team's choice.
+ */
+export function retierAccounts(rootDir = process.cwd()) {
+  const db = getDb(rootDir);
+  const rows = db
+    .prepare(`SELECT id, handle, tier, labeled_posts, viral_hits FROM watch_accounts WHERE starred = 0 AND source != 'discovered'`)
+    .all();
+  const rated = rows
+    .filter((r) => r.labeled_posts >= 5)
+    .map((r) => ({ ...r, rate: (r.viral_hits + 0.5) / (r.labeled_posts + 5) }));
+  const sorted = [...rated].sort((a, b) => b.rate - a.rate);
+  const topQuarter = new Set(sorted.slice(0, Math.ceil(sorted.length / 4)).map((r) => r.id));
+  const changes = [];
+  tx(db, () => {
+    for (const r of rows) {
+      const rr = rated.find((x) => x.id === r.id);
+      // Not enough history yet: leave the tier alone (S from an old star falls back to B).
+      const next = rr ? (rr.rate >= 0.15 || topQuarter.has(r.id) ? 'A' : 'B') : r.tier === 'A' ? 'A' : 'B';
+      if (next !== r.tier) {
+        db.prepare('UPDATE watch_accounts SET tier = ?, updated_at = ? WHERE id = ?').run(next, nowIso(), r.id);
+        changes.push({ handle: `@${r.handle}`, from: r.tier, to: next });
+      }
+    }
+  });
+  return changes;
+}
+
 // ---------------------------------------------------------------- 4. growth curve
 
 export function learnGrowthCurve(rootDir = process.cwd()) {
@@ -461,6 +491,11 @@ function summarize(report) {
   const falling = topics.filter((t) => t.change < -0.3 && t.latest.n >= 3).map((t) => t.value);
   if (rising.length) parts.push(`Rising: ${rising.join(', ')}.`);
   if (falling.length) parts.push(`Cooling: ${falling.join(', ')}.`);
+  const up = (report.retiered || []).filter((c) => c.to === 'A').map((c) => c.handle);
+  const down = (report.retiered || []).filter((c) => c.from === 'A' && c.to === 'B').map((c) => c.handle);
+  if (up.length) parts.push(`Now checked every 5 min: ${up.join(', ')}.`);
+  if (down.length) parts.push(`Moved to every 15 min: ${down.join(', ')}.`);
+  if (report.discovered) parts.push(`${report.discovered} new account(s) suggested in Discovered.`);
   parts.push(report.training.trained ? `Retrained model #${report.training.modelId} on ${report.training.samples} examples.` : report.training.reason);
   return parts.join(' ');
 }
@@ -479,6 +514,7 @@ export function runDailyLearning({ force = false, actor = null } = {}, rootDir =
   const discovered = suggestDiscoveredAccounts(db, labelled);
   const accuracy = gradePredictions(db, labelled.map((l) => l.id), settings.viralThreshold);
   updateBaselines(rootDir);
+  const retiered = retierAccounts(rootDir);
   const curve = learnGrowthCurve(rootDir);
   const patterns = comparePatterns(rootDir);
   const training = retrain(rootDir);
@@ -494,6 +530,7 @@ export function runDailyLearning({ force = false, actor = null } = {}, rootDir =
     training,
     curve,
     discovered,
+    retiered,
     accounts: accountMovers(db),
     labelled: labelled.length,
     viral: labelled.filter((l) => l.viral).length,
@@ -514,7 +551,7 @@ export function runDailyLearning({ force = false, actor = null } = {}, rootDir =
     labelled.length,
     report.viral,
     activeModel?.id ?? null,
-    JSON.stringify({ ...accuracy, training, discovered, curve }),
+    JSON.stringify({ ...accuracy, training, discovered, retiered, curve }),
     JSON.stringify(patterns),
     JSON.stringify(report.accounts),
     summary
